@@ -16,6 +16,7 @@ BSM_ABORT_MIN_LINE_M = 0.3
 # Steering this far is the driver turning (0000001c off ramp, -62..-80 deg), not a nudge confirming a lane change.
 # A legitimate nudge on a bend reached -34 deg (00000013 rt157.7).
 NUDGE_MAX_ANGLE_DEG = 45.
+TURN_LANE_KEEP_MIN_M = 25.0  # closer than this to the turn, a matching signal is for the turn itself
 # Automatic lane change delay. Lane evidence flickers for single frames while a turn pocket opens
 # (00000022 rt371-373, 00000026 rt214.13); a bad frame takes time off the delay instead of restarting it.
 # A blind spot, a blocked signal or disengaging still restarts it. The delay itself is not shortened for
@@ -45,7 +46,7 @@ class DesireHelper:
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
   def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False,
-             road_edge_blocked=False, navigation_guiding=False, target_line_m=None):
+             road_edge_blocked=False, navigation_guiding=False, target_line_m=None, turn_distance_m=None):
     """target_line_m: lateral distance from the car's center to the lane line on the lane-change side (None: unknown)."""
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
@@ -70,7 +71,13 @@ class DesireHelper:
       self.lane_change_timer = 0.0
       self.pre_lane_change_timer = 0.0
     else:
-      if navigation_turn and self.lane_change_state == LaneChangeState.preLaneChange:
+      # A lane change already waiting on a turn lane that has just opened (lane evidence building) is not
+      # cancelled by reaching the turn window, as long as the turn is still TURN_LANE_KEEP_MIN_M ahead
+      # (00000026 rt214.7, 00000024 rt199.3: right-turn lanes opening ~40 m before the turn).
+      keep_waiting = (self.lane_change_state == LaneChangeState.preLaneChange and not road_edge_blocked and
+                      (auto_evidence or self.pre_lane_change_timer > 0.0) and turn_distance_m is not None and
+                      turn_distance_m >= TURN_LANE_KEEP_MIN_M)
+      if navigation_turn and self.lane_change_state == LaneChangeState.preLaneChange and not keep_waiting:
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
         self.pre_lane_change_timer = 0.0

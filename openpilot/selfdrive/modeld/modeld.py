@@ -55,7 +55,8 @@ from openpilot.starpilot.car.hyundai.model_smoothing import seconds as kona_smoo
 from openpilot.starpilot.models.status import ModelVariant
 from openpilot.starpilot.models.startup import report_load_timeout, wait_for_chestnut_power
 from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT
-from openpilot.starpilot.navigation.intent import TurnIntent, guided_toward, matching_turn_signal, navigation_guiding
+from openpilot.starpilot.navigation.intent import (TurnIntent, guided_toward, matching_turn_distance, matching_turn_signal,
+                                                   navigation_guiding)
 from openpilot.starpilot.models.catalog import BUNDLED_CURRENT, BY_ID, DEFAULT_SMALL, DEFAULT_SMALL_SHA256
 from openpilot.starpilot.models.runner import CatalogModelState, load_verified_model
 from openpilot.starpilot.models import jetlink_adapter
@@ -698,6 +699,7 @@ def main(demo=False):
                 road_edge_blocked=road_edge_too_close(modelv2_send.modelV2, direction,
                   ROAD_EDGE_GUIDED_MIN_CLEARANCE_M if guided_side else ROAD_EDGE_MIN_CLEARANCE_M),
                 navigation_guiding=navigation_guiding(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
+                turn_distance_m=matching_turn_distance(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
                 target_line_m=target_line_distance(modelv2_send.modelV2, direction))
       if DH.bsm_aborted:
         cloudlog.event("lane_change.bsm_abort", direction=int(direction), v_ego=float(car_state.vEgo),

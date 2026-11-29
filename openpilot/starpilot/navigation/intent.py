@@ -122,6 +122,12 @@ def _matching_turn(sm, now_ns: int, supported: bool):
   return cs.vEgo, instruction.distanceMeters
 
 
+def matching_turn_distance(sm, now_ns: int, *, supported: bool) -> float | None:
+  """Distance to the navigation turn the turn signal points at, or None."""
+  turn = _matching_turn(sm, now_ns, supported)
+  return None if turn is None else float(turn[1])
+
+
 def matching_turn_signal(sm, now_ns: int, *, supported: bool) -> bool:
   """The signal is for the turn itself: no lane change.
 
