@@ -38,7 +38,7 @@ AFTER_EXIT_S = 30.0
 AFTER_EXIT_MIN_SPEED = 4.0   # m/s
 AFTER_EXIT_CAP_MPH = 25.0
 MPH = 0.44704
-TAKEOVER_MODIFIERS = ("left", "right", "sharp left", "sharp right", "uturn")  # EPS limits LTA to ~95 deg of wheel
+TAKEOVER_MODIFIERS = ("left", "right", "sharpleft", "sharpright", "uturn")  # compared without spaces/case  # EPS limits LTA to ~95 deg of wheel
 TAKEOVER_MIN_DIST_M = 5.0    # "turn in 0 m" left over at/after the turn is not worth a chime
 UTURN_MIN_DIST_M = 15.0      # a reroute's "make a U-turn" sits at 0-4 m (0000001c rt147-172): not a planned U-turn
 START_NOFIX_S = 180.0        # start of drive without a GPS fix yet (garage exit): conservative until the fix
@@ -87,6 +87,10 @@ class Action:
   rule: str          # N_turn / N_after_exit / N_exit / H03 ...
   action: str        # experimental / speed_cap / lane_change_extra / no_lane_change_left / manual_turn / stopline ...
   detail: dict = field(default_factory=dict)
+
+
+def _norm(modifier) -> str:
+  return str(modifier or "").replace(" ", "").replace("_", "").lower()
 
 
 def _finite(*values):
@@ -233,13 +237,14 @@ class HotspotShadow:
       if nav.maneuver_type in TURN_TYPES and nav.distance_m <= max(TURN_MIN_LOOKAHEAD_M, v * TURN_LOOKAHEAD_S):
         actions.append(Action("N_turn", "experimental", {"type": nav.maneuver_type, "modifier": nav.modifier,
                                                          "dist_m": round(nav.distance_m)}))
-        min_dist = UTURN_MIN_DIST_M if nav.modifier == "uturn" else TAKEOVER_MIN_DIST_M
-        if nav.maneuver_type == "turn" and nav.modifier in TAKEOVER_MODIFIERS and nav.distance_m >= min_dist:
+        modifier = _norm(nav.modifier)  # navigation publishes "sharpLeft"/"slightRight"; Google steps "sharp left"
+        min_dist = UTURN_MIN_DIST_M if modifier == "uturn" else TAKEOVER_MIN_DIST_M
+        if nav.maneuver_type == "turn" and modifier in TAKEOVER_MODIFIERS and nav.distance_m >= min_dist:
           actions.append(Action("N_turn", "alert", {"kind": "turn_takeover", "modifier": nav.modifier,
                                                     "dist_m": round(nav.distance_m)}))
       is_exit = nav.maneuver_type in ("off ramp", "fork") or "exit" in nav.text.lower()
       if is_exit and nav.distance_m <= EXIT_LOOKAHEAD_M:
-        side = "right" if "right" in nav.modifier else "left" if "left" in nav.modifier else None
+        side = "right" if "right" in _norm(nav.modifier) else "left" if "left" in _norm(nav.modifier) else None
         signal = "right" if right_blinker and not left_blinker else "left" if left_blinker and not right_blinker else None
         if signal is not None and (side is None or side == signal):
           actions.append(Action("N_exit", "lane_change_extra", {"side": signal, "dist_m": round(nav.distance_m)}))

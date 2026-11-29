@@ -165,3 +165,12 @@ def test_spot_behind_the_car_is_marked_passed():
   assert out and all(a.detail["passed"] for a in out if a.rule == "H01")
   near = s.evaluate(1, None, Gps(LAT + 1 * NORTH_10M, LON, 0.0, 2.0), 5, False, False)  # 10 m past: not yet
   assert not any(a.detail["passed"] for a in near if a.rule == "H01")
+
+
+def test_camel_case_modifiers_from_navigation():
+  s = HotspotShadow()
+  assert ("N_turn", "alert") in rules(s.evaluate(0, Nav("turn", "sharpLeft", 60, "x"), None, 8, False, False))
+  assert ("N_turn", "alert") not in rules(s.evaluate(0, Nav("turn", "slightRight", 60, "x"), None, 8, False, False))
+  out = rules(HotspotShadow().evaluate(0, Nav("off ramp", "slightRight", 200, "Exit 5"), None, 25, False, True))
+  assert ("N_exit", "lane_change_extra") in out
+  assert not rules(HotspotShadow().evaluate(0, Nav("off ramp", "slightRight", 200, "Exit 5"), None, 25, True, False))

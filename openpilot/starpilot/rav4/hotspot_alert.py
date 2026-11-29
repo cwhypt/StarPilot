@@ -37,9 +37,11 @@ def alert_text(kind: str, detail: dict) -> tuple[str, str] | None:
     dist = max(int(detail.get("dist_m", 0)), 0)
   except (TypeError, ValueError):
     dist = 0
-  if kind == "turn_takeover" and modifier == "uturn":
+  norm = modifier.replace(" ", "").lower()
+  if kind == "turn_takeover" and norm == "uturn":
     return top, f"U-turn in {dist} m"
-  return top, bottom.format(side=modifier.capitalize() or "Next", dist=dist)
+  side = {"left": "Left", "right": "Right", "sharpleft": "Sharp left", "sharpright": "Sharp right"}.get(norm, "Next")
+  return top, bottom.format(side=side, dist=dist)
 
 
 def write_alert(kind: str | None, detail: dict | None, key: str, path: str = ALERT_PATH, now_ns: int | None = None):

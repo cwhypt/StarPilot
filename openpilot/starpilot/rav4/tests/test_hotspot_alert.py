@@ -11,6 +11,7 @@ SETTINGS = {"live_alerts": True, "turn_alerts": True}
 def test_text():
   assert alert_text("turn_takeover", {"modifier": "left", "dist_m": 82.4}) == ("Turn ahead: take over steering", "Left turn in 82 m")
   assert alert_text("turn_takeover", {"modifier": "uturn", "dist_m": 30})[1] == "U-turn in 30 m"
+  assert alert_text("turn_takeover", {"modifier": "sharpRight", "dist_m": 40})[1] == "Sharp right turn in 40 m"
   assert alert_text("unknown", {}) is None
 
 
