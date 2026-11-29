@@ -16,6 +16,11 @@ BSM_ABORT_MIN_LINE_M = 0.3
 # Steering this far is the driver turning (0000001c off ramp, -62..-80 deg), not a nudge confirming a lane change.
 # A legitimate nudge on a bend reached -34 deg (00000013 rt157.7).
 NUDGE_MAX_ANGLE_DEG = 45.
+# Automatic lane change delay. Lane evidence flickers for single frames while a turn pocket opens
+# (00000022 rt371-373, 00000026 rt214.13); a bad frame takes time off the delay instead of restarting it.
+# A blind spot, a blocked signal or disengaging still restarts it. The delay itself is not shortened for
+# navigation-guided turns: in 00000022 rt370.6-370.95 the evidence read good for 0.4 s before the pocket opened
+# (it opened ~373), so a 0.2-0.35 s delay would have started the change toward the median nose.
 
 class DesireHelper:
   def __init__(self, policy: LaneChangePolicy | None = None):
@@ -90,13 +95,14 @@ class DesireHelper:
         # road_edge_blocked is for the signaled side: a median/curb right past the line is not a lane
         if road_edge_blocked:
           auto_evidence = False
-        if not (self.policy.auto_lane_change and engaged and auto_evidence and not blindspot_detected and
-                not self.auto_signal_blocked):
+        if not (self.policy.auto_lane_change and engaged) or blindspot_detected or self.auto_signal_blocked:
           self.pre_lane_change_timer = 0.0
+        elif not auto_evidence:
+          self.pre_lane_change_timer = max(0.0, self.pre_lane_change_timer - DT_MDL)
         else:
           self.pre_lane_change_timer += DT_MDL
         auto_ready = (self.policy.auto_lane_change and engaged and auto_evidence and not self.auto_signal_blocked and
-                      self.pre_lane_change_timer >= self.policy.auto_delay_s)
+                      self.pre_lane_change_timer >= self.policy.auto_delay_s - 1e-6)
         if blindspot_detected:
           self.auto_status = "blindspotBlocked"
         elif road_edge_blocked:

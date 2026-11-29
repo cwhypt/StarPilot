@@ -690,13 +690,13 @@ def main(demo=False):
                                                   navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
+      guided_side = guided_toward(sm, mono_now_ns, direction, supported=navigation_turn.automatic_turn_enabled)
       DH.update(car_state, sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
                 navigation_turn=signal_turn or matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
                 road_edge_blocked=road_edge_too_close(modelv2_send.modelV2, direction,
-                  ROAD_EDGE_GUIDED_MIN_CLEARANCE_M if guided_toward(sm, mono_now_ns, direction,
-                    supported=navigation_turn.automatic_turn_enabled) else ROAD_EDGE_MIN_CLEARANCE_M),
+                  ROAD_EDGE_GUIDED_MIN_CLEARANCE_M if guided_side else ROAD_EDGE_MIN_CLEARANCE_M),
                 navigation_guiding=navigation_guiding(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
                 target_line_m=target_line_distance(modelv2_send.modelV2, direction))
       if DH.bsm_aborted:
