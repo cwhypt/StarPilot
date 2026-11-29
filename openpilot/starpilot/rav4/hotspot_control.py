@@ -87,7 +87,9 @@ def control_from(actions, settings) -> tuple[bool, float | None, list[str]]:
       value = a.detail.get("cap_mph")
       if isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
         cap = value * mph if cap is None else min(cap, value * mph)
-        rules.append(f"{a.rule}:cap{value:g}")
+        # T_turn's cap shrinks continuously along the approach: label it by its target, not the moving value
+        target = a.detail.get("target_mph")
+        rules.append(f"{a.rule}:cap{target:g}" if a.rule == "T_turn" and isinstance(target, (int, float)) else f"{a.rule}:cap{value:g}")
   return experimental, cap, sorted(set(rules))
 
 

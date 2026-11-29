@@ -136,10 +136,10 @@ def test_night_only_spots_skip_daylight():
 
 def test_settings_defaults_and_overrides(tmp_path):
   from openpilot.starpilot.rav4.hotspots import load_settings
-  assert load_settings(str(tmp_path / "missing.json")) == {"live_alerts": True, "turn_alerts": True, "control_rules": []}
+  assert load_settings(str(tmp_path / "missing.json")) == {"live_alerts": True, "turn_alerts": True, "control_rules": [], "turn_default_mph": None}
   f = tmp_path / "h.json"
   f.write_text(json.dumps({"turn_alerts": False, "live_alerts": "yes"}))
-  assert load_settings(str(f)) == {"live_alerts": True, "turn_alerts": False, "control_rules": []}
+  assert load_settings(str(f)) == {"live_alerts": True, "turn_alerts": False, "control_rules": [], "turn_default_mph": None}
 
 
 def test_manual_turn_spot_alerts_only_when_moving():
@@ -174,3 +174,43 @@ def test_camel_case_modifiers_from_navigation():
   out = rules(HotspotShadow().evaluate(0, Nav("off ramp", "slightRight", 200, "Exit 5"), None, 25, False, True))
   assert ("N_exit", "lane_change_extra") in out
   assert not rules(HotspotShadow().evaluate(0, Nav("off ramp", "slightRight", 200, "Exit 5"), None, 25, True, False))
+
+
+def test_turn_speed_learned_and_default(tmp_path):
+  from openpilot.starpilot.rav4.hotspots import TurnSpeed, load_turn_speeds, turn_speed_cap_mph
+  learned = TurnSpeed("T01", "right", LAT, LON, 0.0, 8.0, 7)
+  s = HotspotShadow(turn_speeds=[learned], turn_default_mph=11.0)
+  gps_100m_south = Gps(LAT - 10 * NORTH_10M, LON, 0.0, 2.0)
+  out = [a for a in s.evaluate(0, Nav("turn", "right", 100, "x"), gps_100m_south, 10, False, True) if a.rule == "T_turn"]
+  assert out and out[0].detail["learned"] == "T01" and out[0].detail["target_mph"] == 8.0
+  assert abs(out[0].detail["cap_mph"] - turn_speed_cap_mph(8.0, 100)) < 0.1
+  # same place, other direction / other side / navigation says the turn is somewhere else: default only
+  for nav, left, right in ((Nav("turn", "left", 100, "x"), True, False), (Nav("turn", "right", 30, "x"), False, True)):
+    t = [a for a in s.evaluate(0, nav, gps_100m_south, 10, left, right) if a.rule == "T_turn"][0]
+    assert t.detail["learned"] is None and t.detail["target_mph"] == 11.0
+  # no default, nothing learned there: nothing
+  assert not [a for a in HotspotShadow().evaluate(0, Nav("turn", "right", 60, "x"), gps_100m_south, 10, False, True)
+              if a.rule == "T_turn"]
+  # no matching signal: the driver may not be taking this turn
+  for left, right in ((False, False), (True, False), (True, True)):
+    assert not [a for a in s.evaluate(0, Nav("turn", "right", 60, "x"), gps_100m_south, 10, left, right) if a.rule == "T_turn"]
+  # not a turn, too far, slight: nothing
+  for nav in (Nav("turn", "slightRight", 60, "x"), Nav("turn", "right", 400, "x"), Nav("fork", "right", 60, "x")):
+    assert not [a for a in s.evaluate(0, nav, gps_100m_south, 10, False, True) if a.rule == "T_turn"]
+  # the cap falls toward the target and never below the floor
+  assert turn_speed_cap_mph(8.0, 200) > turn_speed_cap_mph(8.0, 50) > turn_speed_cap_mph(8.0, 5) == 8.0
+  assert turn_speed_cap_mph(1.0, 0) == 5.0
+  f = tmp_path / "t.json"
+  f.write_text(json.dumps({"turns": [dict(id="T1", side="right", lat=LAT, lon=LON, heading=0, target_mph=8),
+                                     dict(id="T2", side="up", lat=LAT, lon=LON, heading=0, target_mph=8),
+                                     dict(id="T3", side="left", lat=LAT, lon=LON, heading=0, target_mph=99)]}))
+  assert [t.id for t in load_turn_speeds(str(f))] == ["T1"]
+
+
+def test_turn_speed_control_only_when_enabled():
+  from openpilot.starpilot.rav4.hotspot_control import control_from
+  from openpilot.starpilot.rav4.hotspots import Action
+  a = [Action("T_turn", "speed_cap", {"cap_mph": 14.2, "target_mph": 8.0, "learned": "T01"})]
+  assert control_from(a, {"control_rules": []}) == (False, None, [])
+  exp, cap, rules = control_from(a, {"control_rules": ["T_turn"]})
+  assert not exp and abs(cap - 14.2 * 0.44704) < 1e-6 and rules == ["T_turn:cap8"]

@@ -16,8 +16,9 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.rav4.hotspot_alert import PRIORITY, write_alert
 from openpilot.starpilot.rav4.hotspot_control import control_from, write_control
-from openpilot.starpilot.rav4.hotspots import (GPS_MAX_AGE_S, HOTSPOT_PATH, MPH, NAV_MAX_AGE_S, Gps, HotspotShadow,
-                                               Nav, TransitionLog, load_settings, load_spots)
+from openpilot.starpilot.rav4.hotspots import (GPS_MAX_AGE_S, HOTSPOT_PATH, MPH, NAV_MAX_AGE_S, TURN_SPEED_PATH, Gps,
+                                               HotspotShadow, Nav, TransitionLog, load_settings, load_spots,
+                                               load_turn_speeds)
 
 RATE_HZ = 5
 RELOAD_S = 10.0
@@ -81,11 +82,13 @@ class AlertPicker:
 
 def main():
   sm = messaging.SubMaster(['carState', 'starpilotNavigation', 'gpsLocationExternal'])
-  shadow, log, picker = HotspotShadow(load_spots()), TransitionLog(), AlertPicker()
   settings = load_settings()
+  shadow = HotspotShadow(load_spots(), load_turn_speeds(), settings["turn_default_mph"])
+  log, picker = TransitionLog(), AlertPicker()
   mtime, last_check, failures, shown_key, last_control = None, 0.0, 0, None, None
   held, held_t = (False, None, []), -1e9
-  cloudlog.error({"event": "rav4_hotspot", "phase": "start", "spots": len(shadow.spots), "path": HOTSPOT_PATH, **settings})
+  cloudlog.error({"event": "rav4_hotspot", "phase": "start", "spots": len(shadow.spots), "turns": len(shadow.turn_speeds),
+                  "path": HOTSPOT_PATH, **settings})
   rk = Ratekeeper(RATE_HZ, print_delay_threshold=None)
   while True:
     sm.update(0)
@@ -93,10 +96,12 @@ def main():
       now = time.monotonic()
       if now - last_check > RELOAD_S:
         last_check = now
-        m = os.path.getmtime(HOTSPOT_PATH) if os.path.exists(HOTSPOT_PATH) else None
+        m = tuple(os.path.getmtime(p) if os.path.exists(p) else None for p in (HOTSPOT_PATH, TURN_SPEED_PATH))
         if m != mtime:
           mtime, shadow.spots, settings = m, load_spots(), load_settings()
-          cloudlog.error({"event": "rav4_hotspot", "phase": "reload", "spots": len(shadow.spots), **settings})
+          shadow.turn_speeds, shadow.turn_default_mph = load_turn_speeds(), settings["turn_default_mph"]
+          cloudlog.error({"event": "rav4_hotspot", "phase": "reload", "spots": len(shadow.spots),
+                          "turns": len(shadow.turn_speeds), **settings})
       now_ns = time.monotonic_ns()
       cs = sm['carState']
       nav, gps = nav_from(sm, now_ns), gps_from(sm, now_ns)
@@ -120,7 +125,7 @@ def main():
       elif now - held_t <= CONTROL_HOLD_S:
         experimental, cap, rules = held
       write_control(experimental, cap, rules, now_ns=now_ns)
-      control = (experimental, None if cap is None else round(cap, 2), tuple(rules))
+      control = (experimental, None if cap is None else int(cap / MPH / 2), tuple(rules))  # 2 mph steps: no log spam
       if control != last_control:
         cloudlog.error({"event": "rav4_hotspot", "phase": "control", "experimental": experimental,
                         "cap_mph": None if cap is None else round(cap / MPH, 1), "rules": rules, **context})

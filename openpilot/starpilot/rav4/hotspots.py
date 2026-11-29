@@ -19,6 +19,7 @@ import os
 from dataclasses import dataclass, field
 
 HOTSPOT_PATH = os.environ.get("RAV4_HOTSPOTS", "/data/rav4_hotspots.json")
+TURN_SPEED_PATH = os.environ.get("RAV4_TURN_SPEEDS", "/data/rav4_turn_speeds.json")
 MAX_FILE_BYTES = 256 * 1024
 MAX_SPOTS = 500
 
@@ -44,7 +45,12 @@ UTURN_MIN_DIST_M = 15.0      # a reroute's "make a U-turn" sits at 0-4 m (000000
 START_NOFIX_S = 180.0        # start of drive without a GPS fix yet (garage exit): conservative until the fix
 START_NOFIX_CAP_MPH = 15.0
 MANUAL_ALERT_MIN_SPEED = 2.0  # m/s; crawling through a parking lot needs no chime for a manual-turn spot
-SUN_DAY_ELEVATION_DEG = -2.0  # above this the sun counts as up (after sunrise / before civil dusk deepens)
+SUN_DAY_ELEVATION_DEG = -2.0
+TURN_SPEED_LOOKAHEAD_M = 150.0  # a learned turn speed starts shaping the approach this far out
+TURN_SPEED_MATCH_M = 40.0       # the learned intersection must sit where navigation says the turn is
+TURN_SPEED_DECEL = 1.0          # m/s^2 approach profile toward the learned speed
+TURN_SPEED_SLACK_M = 8.0        # reach the target this far before the turn point
+TURN_SPEED_MIN_MPH = 5.0  # above this the sun counts as up (after sunrise / before civil dusk deepens)
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,18 @@ class Spot:
   only_without_navigation: bool = False
   night_only: bool = False
   enabled: bool = False
+
+
+@dataclass(frozen=True)
+class TurnSpeed:
+  """One intersection the driver turns at, with the speed they enter the turn (tools/rav4/drive_review.py turns)."""
+  id: str
+  side: str
+  lat: float
+  lon: float
+  heading: float
+  target_mph: float
+  count: int = 0
 
 
 @dataclass(frozen=True)
@@ -133,12 +151,41 @@ def sun_elevation_deg(lat, lon, unix_ms):
   return math.degrees(math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(ha)))
 
 
-CONTROL_RULES = ("S_nofix", "N_turn", "N_after_exit")  # non-spot rules the hotspot file may enable for control
+CONTROL_RULES = ("S_nofix", "N_turn", "N_after_exit", "T_turn")  # non-spot rules the hotspot file may enable for control
+
+
+def load_turn_speeds(path=TURN_SPEED_PATH):
+  """Learned per-intersection turn speeds; a missing or malformed file gives none."""
+  try:
+    if not os.path.isfile(path) or os.path.getsize(path) > MAX_FILE_BYTES:
+      return []
+    with open(path, encoding="utf-8") as f:
+      doc = json.load(f)
+    out = []
+    for t in doc.get("turns", [])[:MAX_SPOTS]:
+      try:
+        item = TurnSpeed(id=str(t["id"]), side=str(t["side"]), lat=float(t["lat"]), lon=float(t["lon"]),
+                         heading=float(t["heading"]), target_mph=float(t["target_mph"]), count=int(t.get("count", 0)))
+      except (KeyError, TypeError, ValueError):
+        continue
+      if item.side in ("left", "right") and _finite(item.lat, item.lon, item.heading, item.target_mph) and \
+         -90 <= item.lat <= 90 and -180 <= item.lon <= 180 and 0 < item.target_mph <= 40:
+        out.append(item)
+    return out
+  except (OSError, ValueError, AttributeError):
+    return []
+
+
+def turn_speed_cap_mph(target_mph, distance_m):
+  """Speed allowed now so a TURN_SPEED_DECEL approach reaches target_mph TURN_SPEED_SLACK_M before the turn."""
+  vt = max(target_mph, TURN_SPEED_MIN_MPH) * MPH
+  d = max(distance_m - TURN_SPEED_SLACK_M, 0.0)
+  return math.sqrt(vt * vt + 2 * TURN_SPEED_DECEL * d) / MPH
 
 
 def load_settings(path=HOTSPOT_PATH):
   """Top-level switches of the hotspot file; defaults when missing or malformed."""
-  out = {"live_alerts": True, "turn_alerts": True, "control_rules": []}
+  out = {"live_alerts": True, "turn_alerts": True, "control_rules": [], "turn_default_mph": None}
   try:
     if os.path.isfile(path) and os.path.getsize(path) <= MAX_FILE_BYTES:
       with open(path, encoding="utf-8") as f:
@@ -146,6 +193,9 @@ def load_settings(path=HOTSPOT_PATH):
       for key in ("live_alerts", "turn_alerts"):
         if isinstance(doc.get(key), bool):
           out[key] = doc[key]
+      default = doc.get("turn_default_mph")
+      if isinstance(default, (int, float)) and not isinstance(default, bool) and math.isfinite(default) and 5 <= default <= 30:
+        out["turn_default_mph"] = float(default)
       rules = doc.get("control_rules")
       if isinstance(rules, list):
         out["control_rules"] = [r for r in rules if isinstance(r, str) and r in CONTROL_RULES]
@@ -207,8 +257,10 @@ def _spot_actions(spot: Spot, v: float = 0.0):
 
 
 class HotspotShadow:
-  def __init__(self, spots=()):
+  def __init__(self, spots=(), turn_speeds=(), turn_default_mph=None):
     self.spots = list(spots)
+    self.turn_speeds = list(turn_speeds)
+    self.turn_default_mph = turn_default_mph
     self.prev_nav: Nav | None = None
     self.exit_done_t: float | None = None
     self.start_t: float | None = None
@@ -252,6 +304,10 @@ class HotspotShadow:
       actions.append(Action("N_after_exit", "experimental", {"since_s": round(t - self.exit_done_t, 1)}))
       actions.append(Action("N_after_exit", "speed_cap", {"cap_mph": AFTER_EXIT_CAP_MPH}))
 
+    turn = self._turn_speed(nav, gps if good_gps else None, left_blinker, right_blinker)
+    if turn is not None:
+      actions.append(turn)
+
     if good_gps:
       elevation = sun_elevation_deg(gps.lat, gps.lon, gps.unix_ms)
       sun_up = elevation is not None and elevation > SUN_DAY_ELEVATION_DEG
@@ -269,6 +325,34 @@ class HotspotShadow:
           for kind, detail in _spot_actions(spot, v):
             actions.append(Action(spot.id, kind, dict(detail, dist_m=round(d), enabled=spot.enabled, passed=passed)))
     return actions
+
+
+  def _turn_speed(self, nav: Nav | None, gps: Gps | None, left_blinker: bool, right_blinker: bool):
+    """T_turn: approach a navigation left/right turn at the driver's own speed for that intersection (learned), or
+    at turn_default_mph where nothing is learned. Only for a turn navigation is guiding to AND the driver signals
+    (like the navigation turn ceiling): a route the driver is not following never brakes the car. Only a cap."""
+    if nav is None or nav.maneuver_type != "turn" or not _finite(nav.distance_m) or not 0 <= nav.distance_m <= TURN_SPEED_LOOKAHEAD_M:
+      return None
+    modifier = _norm(nav.modifier)
+    turn_side = "left" if modifier in ("left", "sharpleft") else "right" if modifier in ("right", "sharpright") else None
+    signal = "left" if left_blinker and not right_blinker else "right" if right_blinker and not left_blinker else None
+    if turn_side is None or signal != turn_side:
+      return None
+    target, learned = self.turn_default_mph, None
+    if gps is not None:
+      best = None
+      for t in self.turn_speeds:
+        if t.side != turn_side or angle_diff(gps.bearing, t.heading) > 50:
+          continue
+        d = distance_m(gps.lat, gps.lon, t.lat, t.lon)
+        if abs(d - nav.distance_m) <= TURN_SPEED_MATCH_M and (best is None or d < best[0]):
+          best = (d, t)
+      if best is not None:
+        target, learned = best[1].target_mph, best[1].id
+    if target is None:
+      return None
+    return Action("T_turn", "speed_cap", {"cap_mph": round(turn_speed_cap_mph(target, nav.distance_m), 1),
+                                          "target_mph": target, "learned": learned, "dist_m": round(nav.distance_m)})
 
 
 class TransitionLog:
