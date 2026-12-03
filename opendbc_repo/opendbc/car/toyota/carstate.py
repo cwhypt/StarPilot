@@ -172,6 +172,12 @@ class CarState(CarStateBase):
         ret.steeringAngleOffsetDeg = self.angle_offset.x
         ret.steeringAngleDeg = torque_sensor_angle_deg - self.angle_offset.x
 
+    # The angle panda holds STEERING_LTA to while inactive (STEER_TORQUE_SENSOR->STEER_ANGLE, +/-1 CAN unit).
+    # The offset above is only learned below 90 deg, so a car started with the wheel at 90.5 deg sent 90.5 while
+    # panda measured 89.4: every LTA frame was blocked for 3 minutes and the EPS raised "LKAS Fault" (00000030).
+    self.lta_measured_angle_deg = (torque_sensor_angle_deg if self.accurate_steer_angle_seen else
+                                   ret.steeringAngleDeg + ret.steeringAngleOffsetDeg)
+
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
     ret.leftBlinker = cp.vl["BLINKERS_STATE"]["TURN_SIGNALS"] == 1
     ret.rightBlinker = cp.vl["BLINKERS_STATE"]["TURN_SIGNALS"] == 2

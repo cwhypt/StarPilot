@@ -128,3 +128,16 @@ def test_resume_needs_relaxed_hands_and_waits_longer_when_the_target_is_far():
   in_range, frames = False, LTA_RESUME_FAR_FRAMES - 1
   in_range, frames = lta_angle_in_range(0., 0., in_range, frames, MAX, driver_torque=-80., target_error=15.)
   assert (in_range, frames) == (False, 0)
+
+
+@pytest.mark.parametrize("car", [CAR.TOYOTA_RAV4_TSS2_2023])
+def test_inactive_command_follows_the_torque_sensor_angle_before_the_offset_is_learned(car):
+  # 00000030: parked with the wheel at 90.5 deg (STEER_ANGLE_SENSOR) / 89.4 deg (torque sensor, what panda checks);
+  # the offset is only learned below 90 deg, so the command must follow the torque sensor angle or panda blocks it
+  cp, controller, command, state = setup_hold(car, enabled=False)
+  command.enabled = command.latActive = False
+  state.out.steeringAngleDeg, state.out.steeringAngleOffsetDeg = 90.5, 0.
+  state.lta_measured_angle_deg = 89.4
+  lta = lta_frames(controller, command, state, cp)
+  assert lta['STEER_REQUEST'] == 0
+  assert lta['STEER_ANGLE_CMD'] == pytest.approx(89.4, abs=0.06)

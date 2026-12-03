@@ -308,7 +308,8 @@ class CarController(CarControllerBase):
       # then lets it unwind with LTA still requested, the EPS sets LTA_STATE 9 (temporary fault) and "Steering Assist
       # Temporarily Unavailable" pops up (12 times on one recorded RAV4 drive). Release LTA while the wheel is out of range
       # and take it back once it is inside the range and settled; the command follows the wheel meanwhile.
-      measured_angle = CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg
+      # panda's measured angle (torque sensor), also when the offset is not learned yet (wheel turned at startup)
+      measured_angle = getattr(CS, 'lta_measured_angle_deg', CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg)
       driver_pressing = abs(CS.out.steeringTorque) > STEER_THRESHOLD
       driver_override = driver_pressing and abs(measured_angle - self.last_angle) > LTA_OVERRIDE_ANGLE_ERR
       angle_max = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
@@ -322,8 +323,7 @@ class CarController(CarControllerBase):
         apply_angle = actuators.steeringAngleDeg + CS.out.steeringAngleOffsetDeg
 
         # Angular rate limit based on speed
-        self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
-                                                       CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg,
+        self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw, measured_angle,
                                                        CC.latActive and self.lta_in_range, self.params.ANGLE_LIMITS)
 
     self.last_torque = apply_torque
