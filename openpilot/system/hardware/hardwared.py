@@ -21,6 +21,7 @@ from openpilot.common.utils import strip_deprecated_keys
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.realtime import DT_HW
+from openpilot.system.hardware.cpu_diagnostics import snapshot as cpu_snapshot
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE, PC
 from openpilot.common.basedir import BASEDIR
@@ -552,6 +553,14 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
           params.put("LastOffroadStatusPacket", dat, block=True)
         except Exception:
           cloudlog.exception("failed to save offroad status")
+
+    # CPU clocks every 10 s onroad (per-boot slowdown on 12/2, see cpu_diagnostics.py); a capped core is an error
+    if should_start and (count % int(10. / DT_HW)) == 0:
+      try:
+        cpu = cpu_snapshot()
+        cloudlog.event("cpu_freq", **cpu, cpu_usage=list(msg.deviceState.cpuUsagePercent), error=bool(cpu["capped_cores"]))
+      except Exception:
+        cloudlog.exception("cpu_freq snapshot failed")
 
     timing.mark("bookkeeping")
     params.put_bool("NetworkMetered", msg.deviceState.networkMetered)
