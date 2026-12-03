@@ -13,6 +13,9 @@ LANE_CHANGE_START_TIME = 0.5
 # line): abort back to the own lane until the car's center reaches the target line; past that, finishing is safer.
 BSM_ABORT_DEBOUNCE_S = 0.2
 BSM_ABORT_MIN_LINE_M = 0.3
+# Once crossed, the model re-indexes its lines and the target line jumps to the far side of the new lane
+# (0000002c rt352.8 -> 353.1: 0.20 -> 1.33 -> 2.71 m). A jump this large also latches the crossing.
+LINE_REINDEX_JUMP_M = 1.5
 # Steering this far is the driver turning (0000001c off ramp, -62..-80 deg), not a nudge confirming a lane change.
 # A legitimate nudge on a bend reached -34 deg (00000013 rt157.7).
 NUDGE_MAX_ANGLE_DEG = 45.
@@ -38,6 +41,7 @@ class DesireHelper:
     self.auto_status = "manualRequired"
     self.blindspot_timer = 0.0
     self.line_crossed = False
+    self.last_target_line_m = None
     self.bsm_aborted = False
     self.bsm_during_change = False
 
@@ -108,8 +112,11 @@ class DesireHelper:
           self.pre_lane_change_timer = max(0.0, self.pre_lane_change_timer - DT_MDL)
         else:
           self.pre_lane_change_timer += DT_MDL
+        # Not while the wheel is turned for a turn: 0000002a rt259.75 started at -187 deg in a right turn,
+        # 0000002d rt1068.3 at 51 deg. The timer keeps running, so a lane change can follow the turn.
+        turning = abs(getattr(carstate, 'steeringAngleDeg', 0.)) > NUDGE_MAX_ANGLE_DEG
         auto_ready = (self.policy.auto_lane_change and engaged and auto_evidence and not self.auto_signal_blocked and
-                      self.pre_lane_change_timer >= self.policy.auto_delay_s - 1e-6)
+                      not turning and self.pre_lane_change_timer >= self.policy.auto_delay_s - 1e-6)
         if blindspot_detected:
           self.auto_status = "blindspotBlocked"
         elif road_edge_blocked:
@@ -128,14 +135,18 @@ class DesireHelper:
           self.pre_lane_change_timer = 0.0
           self.blindspot_timer = 0.0
           self.line_crossed = False
+          self.last_target_line_m = None
           if self.policy.one_per_signal:
             self.lane_change_performed = True
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
         # The target line jumps to the far side once crossed, so crossing is latched.
-        if target_line_m is not None and target_line_m < BSM_ABORT_MIN_LINE_M:
-          self.line_crossed = True
+        if target_line_m is not None:
+          if target_line_m < BSM_ABORT_MIN_LINE_M or (self.last_target_line_m is not None and
+                                                    target_line_m - self.last_target_line_m > LINE_REINDEX_JUMP_M):
+            self.line_crossed = True
+          self.last_target_line_m = target_line_m
         target_blindspot = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                             (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
         self.blindspot_timer = self.blindspot_timer + DT_MDL if target_blindspot else 0.0

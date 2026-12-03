@@ -92,22 +92,22 @@ def road_edge_too_close(model, direction: int, minimum_clearance_m: float = ROAD
     return False
 
 
-TARGET_LINE_MIN_PROB = 0.3
+TARGET_LINE_MAX_M = 6.
 
 
 def target_line_distance(model, direction: int) -> float | None:
   """Lateral distance (m) from the car's center to the lane line on the lane-change side (-1 left, 1 right).
 
-  Positive while the center has not reached the line. None when the line is unknown or weak, so callers
-  must not act on it (fails safe for the blind-spot abort: no abort without a known position)."""
+  Positive while the center has not reached the line. No confidence gate: laneLineProbs fall to 0.03-0.3 during
+  every lane change while the line position keeps tracking smoothly (0000002c rt351-353, 0000002e rt277-279), and a
+  0.3 gate hid the line for the whole change, so the blind-spot abort never fired mid-change and missed the
+  crossing. None only for a missing or implausible line (fails safe: no abort without a position)."""
   try:
     if direction not in (-1, 1) or len(model.laneLines) != 4:
       return None
     index = 1 if direction == -1 else 2
-    if model.laneLineProbs[index] < TARGET_LINE_MIN_PROB:
-      return None
     y = float(model.laneLines[index].y[0])
     distance = -y if direction == -1 else y
-    return distance if math.isfinite(distance) else None
+    return distance if math.isfinite(distance) and abs(distance) <= TARGET_LINE_MAX_M else None
   except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
     return None

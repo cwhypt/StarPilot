@@ -125,7 +125,58 @@ def test_target_line_distance():
   model = SimpleNamespace(laneLines=[line(-5.5), line(-1.3), line(2.2), line(5.5)], laneLineProbs=[0.9] * 4)
   assert target_line_distance(model, -1) == pytest.approx(1.3)
   assert target_line_distance(model, 1) == pytest.approx(2.2)
-  model.laneLineProbs[1] = 0.1
-  assert target_line_distance(model, -1) is None
+  model.laneLineProbs[1] = 0.03  # probabilities collapse during every lane change; the position still tracks
+  assert target_line_distance(model, -1) == pytest.approx(1.3)
   assert target_line_distance(model, 0) is None
+  model.laneLines[2] = line(9.)
+  assert target_line_distance(model, 1) is None
   assert target_line_distance(SimpleNamespace(laneLines=[]), 1) is None
+
+
+def run_rows(dh, rows, bsm_from, side='right', until=None):
+  """rows: (rt, target line distance) sampled from the log, held until the next sample; 20 Hz steps."""
+  t, i, aborted = rows[0][0], 0, None
+  end = until or rows[-1][0] + 0.3
+  while t < end and aborted is None:
+    while i + 1 < len(rows) and rows[i + 1][0] <= t + 1e-9:
+      i += 1
+    bsm = t >= bsm_from
+    dh.update(carstate(left=side == 'left', right=side == 'right', lbsm=bsm and side == 'left', rbsm=bsm and side == 'right'),
+              True, 0.5, target_line_m=rows[i][1])
+    if dh.bsm_aborted:
+      aborted = t
+    t += 0.05
+  return aborted
+
+
+# 0000002c right change from rt350.0 (laneLines[2].y[0]; laneLineProbs 0.03-0.09 from 351.3 on, crossing ~352.9)
+ROWS_2C = [(350.08, 1.43), (350.38, 1.40), (350.68, 1.33), (350.98, 1.23), (351.28, 1.13), (351.58, 1.01), (351.88, 0.78),
+           (352.18, 0.47), (352.48, 0.29), (352.78, 0.20), (353.08, 1.33), (353.38, 2.71), (353.68, 2.58)]
+
+
+def test_recorded_0000002c_low_confidence_line_still_aborts_before_the_line():
+  # right BSM from 350.98 with the car still 1.2 m from the line: abort after the 0.2 s debounce
+  dh, _ = started('right')
+  assert run_rows(dh, ROWS_2C, bsm_from=350.98) == pytest.approx(351.18, abs=0.06)
+
+
+def test_recorded_0000002c_blind_spot_after_crossing_does_not_abort():
+  # the old 0.3 probability gate hid 0.47 -> 0.20 m, missed the crossing and aborted at 353.13 with the new lane's far line
+  dh, _ = started('right')
+  assert run_rows(dh, ROWS_2C, bsm_from=352.85, until=354.0) is None
+  assert dh.line_crossed
+
+
+def test_reindex_jump_latches_crossing_without_a_near_sample():
+  dh, _ = started('right')
+  rows = [(0.0, 1.2), (0.5, 0.9), (1.0, 0.6), (1.5, 2.6), (2.0, 2.5)]
+  assert run_rows(dh, rows, bsm_from=1.6, until=2.4) is None
+
+
+@pytest.mark.parametrize('angle,starts', [(-20., True), (-45., True), (-60., False), (-187., False), (51., False)])
+def test_no_automatic_start_while_turning(angle, starts):
+  # 0000002a rt259.75 (-187 deg, right turn) and 0000002d rt1068.3 (51 deg) started automatic lane changes
+  dh = DesireHelper(LaneChangePolicy(auto_lane_change=True, auto_delay_s=0.5))
+  for _ in range(20):
+    dh.update(carstate(left=False, right=True, angle=angle), True, 0.5, auto_evidence=True, engaged=True)
+  assert (dh.lane_change_state == LCS.laneChangeStarting) == starts
