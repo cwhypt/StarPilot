@@ -506,7 +506,8 @@ class Runtime:
       wheel_since = cruise_event.wheel_override_since_ns
     frame = self._frame(sm, CP, now_ns, now_boot_ns, action, adopt, classified, wheel_override_blocked=wheel_override_blocked)
     frame = replace(frame, confirmation_grace_ns=confirmation_grace_ns, wheel_override_since_ns=wheel_since,
-                    highway_exit=self.highway_exit.update(current_instruction(sm, now_ns)))
+                    highway_exit=self.highway_exit.update(current_instruction(sm, now_ns), float(sm['carState'].vEgo),
+                                                                   now_ns / 1e9))
     result = comp.step(self.state, frame)
     self.state = result.state
     self.advance.observe(result)

@@ -19,8 +19,32 @@ def nav(kind, modifier, distance):
 
 
 def run(steps):
+  # navigation steps only (slow car): the index of the step that confirms the exit
   detector = HighwayExit()
-  return [i for i, step in enumerate(steps) if detector.update(None if step is None else nav(*step))]
+  return [i for i, step in enumerate(steps) if detector.update(None if step is None else nav(*step), 10., float(i))]
+
+
+MPH = 0.44704
+
+
+def test_0000002d_passed_exit_at_freeway_speed_is_not_confirmed():
+  # rt925.6 off ramp -> turn right while still 52-75 mph for 40 s (missed exit, then reroute)
+  detector = HighwayExit()
+  assert not detector.update(nav('off ramp', 'right', 400), 70 * MPH, 0.)
+  assert not detector.update(nav('off ramp', 'right', 20), 70 * MPH, 10.)
+  assert not detector.update(nav('turn', 'right', 446), 68 * MPH, 11.)
+  assert not any(detector.update(nav('turn', 'right', 446 - t), (52 + t % 20) * MPH, 11. + t) for t in range(1, 31))
+  assert not detector.update(nav('turn', 'right', 300), 30 * MPH, 45.)  # window over
+
+
+def test_real_exit_confirms_when_the_car_slows():
+  # 0000001e rt932.6: 54 mph at the step change, below 40 mph within 10 s
+  detector = HighwayExit()
+  detector.update(nav('off ramp', 'right', 24), 56 * MPH, 0.)
+  assert not detector.update(nav('turn', 'right', 415), 54 * MPH, 1.)
+  assert not detector.update(nav('turn', 'right', 380), 45 * MPH, 5.)
+  assert detector.update(nav('turn', 'right', 300), 38 * MPH, 9.)
+  assert not detector.update(nav('turn', 'right', 250), 30 * MPH, 10.)  # once
 
 
 def test_0000001c_exit_through_ramp_forks():
@@ -66,7 +90,7 @@ class Exit:
   def __init__(self, at):
     self.at, self.calls = at, 0
 
-  def update(self, nav):
+  def update(self, nav, v_ego=0., now_s=0.):
     self.calls += 1
     return self.calls == self.at
 
