@@ -30,7 +30,7 @@ def drive(seconds=30.0, alarm=(), flags=FLAGS_T2, fw="8821F0R03100", radar_until
           map_event=True, send_dash=True, model_fcw=(), force_stock_fcw=None, power_up=True):
   """A synthetic route: the real carstate turns the radar-bus frames into stockFcw; the rest of the stack is simulated."""
   CP = CarInterface.get_params(CAR.TOYOTA_RAV4_TSS2_2023, gen_empty_fingerprint(), [], True, False, False)
-  configure_radar(CP, alpha_long_radar=True)  # what ToyotaRadarMode=1 does at startup (VehicleStartupPreferences)
+  configure_radar(CP)  # stable enables the ARS510 receiver at startup
   CI = CarInterface(CP)
   CS, cp_radar = CI.CS, CI.can_parsers[Bus.radar]
   in_alarm = lambda t: any(s <= t < e for s, e in alarm)  # noqa: E731

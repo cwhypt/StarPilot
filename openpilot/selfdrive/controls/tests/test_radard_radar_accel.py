@@ -34,14 +34,14 @@ def test_on_uses_radar_relative_plus_ego_accel_low_passed():
   radar = RadarD(dedupe_radar=True, radar_accel=True)
   assert feed(radar, 0, -3.0) == pytest.approx(-2.5)  # first record initialises: -3.0 + 0.5
   alpha = RADAR_ACCEL_DT / (RADAR_ACCEL_RC + RADAR_ACCEL_DT)
-  assert feed(radar, 1, -1.5) == pytest.approx(-2.5 + alpha * (1.0), abs=1e-6)
+  assert feed(radar, 1, -1.5) == pytest.approx(-2.5 + alpha * 1.5, abs=1e-6)
   # a repeated radar record (dedupe) does not step the filter again
   src = source(1, -1.5)
   radar.update(src, src['radarTracks'])
-  assert radar.tracks[3].aLeadK == pytest.approx(-2.5 + alpha, abs=1e-6)
+  assert radar.tracks[3].aLeadK == pytest.approx(-2.5 + alpha * 1.5, abs=1e-6)
   # published lead (low-speed radar lead path) carries it
   assert radar.radar_state.leadOne.present
-  assert radar.radar_state.leadOne.aLeadK == pytest.approx(-2.5 + alpha, abs=1e-6)
+  assert radar.radar_state.leadOne.aLeadK == pytest.approx(-2.5 + alpha * 1.5, abs=1e-6)
 
 
 def test_on_falls_back_to_kalman_without_a_radar_value():

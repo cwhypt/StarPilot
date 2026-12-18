@@ -82,6 +82,8 @@ def test_turn_distance_advances_between_fixes(sm, percent):
 
 
 def test_far_signal_is_available_for_lane_selection(sm):
+  # This branch: a matching signal is the turn itself only under 25 mph and within max(40 m, 4 s) of it; otherwise it is a
+  # lane change into the turn lane (upstream's waiting_for_lane/route_turn split is not used here).
   from openpilot.starpilot.navigation.intent import matching_turn_signal
   cs = sm['carState']
   cs.vEgo = 58 / 3.6
@@ -89,9 +91,9 @@ def test_far_signal_is_available_for_lane_selection(sm):
   nav.instruction.distanceMeters = 181.
   assert not matching_turn_signal(sm, NOW, supported=True)
   nav.instruction.distanceMeters = 20.
-  assert matching_turn_signal(sm, NOW, supported=True)
+  assert not matching_turn_signal(sm, NOW, supported=True)  # 36 mph: a lane change, not the turn
   assert turn_desire(sm, NOW, log.Desire.none, supported=True) == log.Desire.none
-  cs.vEgo, nav.instruction.distanceMeters = 42 / 3.6, 63.
+  cs.vEgo, nav.instruction.distanceMeters = 12 / 3.6, 30.
   assert matching_turn_signal(sm, NOW, supported=True)
 
 
@@ -201,6 +203,7 @@ def test_turn_lane_then_turn_on_one_signal(sm, left, one_per_signal, monkeypatch
   cs.steeringPressed, cs.steeringTorque = False, 0.
   cs.vEgo = 21 * CV.MPH_TO_MS
   sm['starpilotNavigation'].navigation.instruction.maneuverModifier = 'left' if left else 'right'
+  sm['starpilotNavigation'].navigation.instruction.distanceMeters = 50.  # beyond the signal-turn window, inside the turn window
   sm['longitudinalPlan'] = NS(modelMonoTime=NOW, shouldStop=False)
   sm.logMonoTime['longitudinalPlan'] = NOW
   sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = True
@@ -212,8 +215,8 @@ def test_turn_lane_then_turn_on_one_signal(sm, left, one_per_signal, monkeypatch
     return owner.select(sm, NOW, helper.desire, supported=True, model_stop=False,
                         waiting_for_lane=helper.waiting_for_lane(cs))
   def update(clear):
-    helper.update(cs, True, 0., auto_evidence=clear, engaged=True, navigation_turn=True,
-                  route_turn=matching_turn_signal(sm, NOW, supported=True))
+    helper.update(cs, True, 0., auto_evidence=clear, engaged=True,
+                  navigation_turn=matching_turn_signal(sm, NOW, supported=True))
   assert select() == log.Desire.none
   update(False)
   update(False)
@@ -228,6 +231,7 @@ def test_turn_lane_then_turn_on_one_signal(sm, left, one_per_signal, monkeypatch
   assert helper.auto_status == 'waitingForDelay'
   update(True)
   assert select() == (log.Desire.laneChangeLeft if left else log.Desire.laneChangeRight)
+  sm['starpilotNavigation'].navigation.instruction.distanceMeters = 30.  # now the signal is the turn itself
   for _ in range(15):
     update(True)
   assert helper.lane_change_state == log.LaneChangeState.off

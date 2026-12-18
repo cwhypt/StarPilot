@@ -40,7 +40,7 @@ def radar_data(points):
 def run(points, lead=None, v_ego=20., frames=RAW_TRACK_MIN_CNT + 1, ford_raw=True):
   rd = RadarD(ford_raw_radar=ford_raw)
   sm = SM()
-  sm.data['carState'] = NS(vEgo=v_ego)
+  sm.data['carState'] = NS(vEgo=v_ego, aEgo=0.)
   sm.data['modelV2'] = NS(velocity=NS(x=[v_ego]), leadsV3=[lead or model_lead(), model_lead()])
   rr = radar_data(points)
   for _ in range(frames):
@@ -58,7 +58,7 @@ def test_held_raw_track_lets_go_when_vision_moves_to_another_car():
   rd = run([(RAW + 1, 52., 0., 0.)], model_lead(1., 50., 0., 20.))
   assert rd.radar_state.leadOne.radarTrackId == RAW + 1
   sm = SM()
-  sm.data['carState'] = NS(vEgo=20.)
+  sm.data['carState'] = NS(vEgo=20., aEgo=0.)
   sm.data['modelV2'] = NS(velocity=NS(x=[20.]), leadsV3=[model_lead(1., 80., 0., 20.), model_lead()])
   rr = radar_data([(RAW + 1, 52., 0., 0.)])
   held = []

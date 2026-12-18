@@ -191,7 +191,8 @@ class TestCEMTransportContinuity(unittest.TestCase):
     self.sm.updated = {'carControl': False}
     recovered = self.sample(MONO + 60_000_000)
     self.assertTrue(recovered.override_experimental)
-    self.assertEqual(recovered.decision.reason, Reason.CEM_HOLD)
+    # Within CEM_STOP_HOLD_S of the last stop evidence the hold is reported as the stop it carries (RAV4 drive 0a).
+    self.assertEqual(recovered.decision.reason, Reason.CEM_STOP)
     self.assertEqual(recovered.decision.status_code, 8)
 
   def test_long_gap_expires_hold(self):

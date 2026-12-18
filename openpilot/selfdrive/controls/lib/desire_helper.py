@@ -49,6 +49,17 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
+  def lane_change_speed(self, navigation_guiding=False):
+    return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
+               turn_signal_guidance_max(navigation_guiding) if self.policy.turn_signal_guidance else 0.0)
+
+  def waiting_for_lane(self, carstate, navigation_guiding=False):
+    """A signal is up above lane-change speed and a lane change has not started or is still waiting for its lane."""
+    return (self.policy.enabled and carstate.vEgo >= self.lane_change_speed(navigation_guiding) and
+            carstate.leftBlinker != carstate.rightBlinker and
+            (self.lane_change_state == LaneChangeState.preLaneChange or
+             (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
+
   def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False,
              road_edge_blocked=False, navigation_guiding=False, target_line_m=None, turn_distance_m=None, route_turn=False):
     """target_line_m: lateral distance from the car's center to the lane line on the lane-change side (None: unknown)."""
@@ -66,8 +77,7 @@ class DesireHelper:
     self.auto_status = "manualRequired"
     self.bsm_aborted = False
     self.bsm_during_change = False
-    below_lane_change_speed = v_ego < max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
-                                          turn_signal_guidance_max(navigation_guiding) if self.policy.turn_signal_guidance else 0.0)
+    below_lane_change_speed = v_ego < self.lane_change_speed(navigation_guiding)
 
     if not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
@@ -165,7 +175,7 @@ class DesireHelper:
           self.bsm_aborted = True
         elif lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker and not route_turn and not (self.policy.one_per_signal and self.lane_change_performed):
+          if one_blinker and not route_turn and not navigation_turn and not (self.policy.one_per_signal and self.lane_change_performed):
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
           else:

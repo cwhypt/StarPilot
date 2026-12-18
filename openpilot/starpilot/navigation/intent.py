@@ -213,8 +213,11 @@ class TurnIntent:
       self.stop_hold = True
     if self.stop_hold or not plan_valid:
       return current_desire
-    # waiting_for_lane (upstream) treats a matching signal as the lane change into the turn lane. Here matching_turn_signal is
-    # already limited to the turn itself (in_signal_turn_window), so the turn desire must not be withheld.
+    if waiting_for_lane:
+      # A matching signal further out than the signal-turn window is the lane change into the turn lane: no turn desire yet.
+      turn = _matching_turn(sm, now_ns, supported)
+      if turn is not None and not in_signal_turn_window(*turn):
+        return current_desire
     selected = turn_desire(sm, now_ns, current_desire, supported=supported)
     if selected != log.Desire.none:
       return selected
