@@ -33,9 +33,12 @@ say() { echo "[$(date '+%H:%M:%S')] $*"; }
 die() { say "ERROR: $*"; exit 1; }
 g() { git -C "$OP" "$@"; }
 
+# 7.0 has no IsOnroad param: IsOffroad is False while driving, True parked, and unset when the manager is not running.
+# Only an explicit False counts as onroad, so a dead manager never blocks an update or a rollback; FORCE=1 skips the check.
 onroad() {
+  [ "${FORCE:-0}" = 1 ] && return 1
   local v
-  v=$(cd "$OP" 2>/dev/null && PYTHONPATH=$OP "$PY" -c "from openpilot.common.params import Params; print(int(Params().get_bool('IsOnroad')))" 2>/dev/null)
+  v=$(cd "$OP" 2>/dev/null && PYTHONPATH=$OP "$PY" -c "from openpilot.common.params import Params; print(int(Params().get('IsOffroad') is False))" 2>/dev/null)
   [ "$v" = 1 ]
 }
 manager_running() { pgrep -f "system/manager/manager.py|manager.py" >/dev/null; }
