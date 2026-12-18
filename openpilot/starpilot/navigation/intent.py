@@ -7,6 +7,7 @@ from openpilot.common.constants import CV
 
 from openpilot.starpilot.navigation.wire import navigation_state
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT, valid_slowdown_percent
+from openpilot.starpilot.lateral.lane_change_preferences import turn_signal_guidance_max
 from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
 
 SERVICE = 'starpilotNavigation'
@@ -50,8 +51,8 @@ def turn_desire(sm, now_ns: int, current_desire, *, supported: bool):
   if nav is None:
     return current_desire
   cs, cc, instruction = sm['carState'], sm['carControl'], nav.instruction
-  if (not cc.latActive or cs.standstill or cs.vEgo >= 14 or not within_turn_window(cs.vEgo, instruction.distanceMeters) or
-      instruction.maneuverType != 'turn'):
+  if (not cc.latActive or cs.standstill or instruction.maneuverType != 'turn' or
+      not in_turn_window(cs.vEgo, instruction.distanceMeters)):
     return current_desire
   if instruction.maneuverModifier in ('left', 'sharpLeft') and cs.leftBlinker and not cs.rightBlinker and not cs.leftBlindspot:
     return log.Desire.turnLeft
@@ -100,14 +101,70 @@ def cruise_ceiling(sm, CP, now_ns: int, cruise_mps: float, *, slowdown_percent: 
   return None
 
 
-def matching_turn_signal(sm, now_ns: int, *, supported: bool) -> bool:
-  nav = current_instruction(sm, now_ns) if supported else None
+def navigation_guiding(sm, now_ns: int, *, supported: bool) -> bool:
+  return supported and current_instruction(sm, now_ns) is not None
+
+
+GUIDED_SIDE_MAX_M = 400.
+_LEFT = ('left', 'slightLeft', 'sharpLeft')
+_RIGHT = ('right', 'slightRight', 'sharpRight')
+
+
+def guided_toward(sm, now_ns: int, direction: int, *, supported: bool) -> bool:
+  """Navigation's next maneuver (turn, ramp, fork...) is on the signaled side (-1 left, 1 right) within 400 m."""
+  nav = current_instruction(sm, now_ns) if supported and direction in (-1, 1) else None
   if nav is None:
     return False
+  instruction = nav.instruction
+  side = _LEFT if direction == -1 else _RIGHT
+  return (instruction.maneuverModifier in side and math.isfinite(instruction.distanceMeters) and
+          0. <= instruction.distanceMeters <= GUIDED_SIDE_MAX_M)
+
+
+def _matching_turn(sm, now_ns: int, supported: bool):
+  """(vEgo, distance) of a navigation turn the turn signal points at, else None."""
+  nav = current_instruction(sm, now_ns) if supported else None
+  if nav is None:
+    return None
   cs, instruction = sm['carState'], nav.instruction
   matching = ((instruction.maneuverModifier in ('left', 'sharpLeft') and cs.leftBlinker and not cs.rightBlinker) or
               (instruction.maneuverModifier in ('right', 'sharpRight') and cs.rightBlinker and not cs.leftBlinker))
-  return bool(instruction.maneuverType == 'turn' and matching and within_turn_window(cs.vEgo, instruction.distanceMeters))
+  if instruction.maneuverType != 'turn' or not matching or not math.isfinite(cs.vEgo) or not math.isfinite(instruction.distanceMeters):
+    return None
+  return cs.vEgo, instruction.distanceMeters
+
+
+def matching_turn_distance(sm, now_ns: int, *, supported: bool) -> float | None:
+  """Distance to the navigation turn the turn signal points at, or None."""
+  turn = _matching_turn(sm, now_ns, supported)
+  return None if turn is None else float(turn[1])
+
+
+def matching_turn_signal(sm, now_ns: int, *, supported: bool) -> bool:
+  """The signal is for the turn itself: no lane change.
+
+  Further out, a matching signal is usually the lane change into the turn lane, which the driver
+  needs first (drives 0000000f/00000010/00000011; the old 250 m window turned every such lane
+  change into nothing)."""
+  turn = _matching_turn(sm, now_ns, supported)
+  return turn is not None and in_signal_turn_window(*turn)
+
+
+SIGNAL_TURN_MAX_MPS = 25 * CV.MPH_TO_MS
+
+
+def in_signal_turn_window(v_ego, distance_m) -> bool:
+  """A matching signal is the turn itself: under 25 mph and within max(40 m, 4 s) of the turn.
+
+  Replayed on 0000000f/00000010/00000011: lane changes into the turn pocket started 56-124 m out
+  (17-27 mph); every signal-for-the-turn moment within 40 m was under 19 mph."""
+  return bool(math.isfinite(v_ego) and math.isfinite(distance_m) and 0 <= v_ego < SIGNAL_TURN_MAX_MPS and
+              0 <= distance_m <= min(90., max(40., v_ego * 4.)))
+
+
+def in_turn_window(v_ego, distance_m) -> bool:
+  return bool(math.isfinite(v_ego) and math.isfinite(distance_m) and 0 <= v_ego < 14 and
+              0 <= distance_m <= min(90., max(35., v_ego * 6.)))
 
 
 class TurnIntent:
@@ -156,8 +213,8 @@ class TurnIntent:
       self.stop_hold = True
     if self.stop_hold or not plan_valid:
       return current_desire
-    if waiting_for_lane and matching_turn_signal(sm, now_ns, supported=supported):
-      return current_desire
+    # waiting_for_lane (upstream) treats a matching signal as the lane change into the turn lane. Here matching_turn_signal is
+    # already limited to the turn itself (in_signal_turn_window), so the turn desire must not be withheld.
     selected = turn_desire(sm, now_ns, current_desire, supported=supported)
     if selected != log.Desire.none:
       return selected
@@ -172,7 +229,7 @@ class TurnIntent:
       if (not supported or not self.steering_capable or not self.automatic_turn_enabled or
           current_desire != log.Desire.none or not cc.latActive or
           not cs.canValid or cs.canTimeout or str(cs.gearShifter) != 'drive' or
-          not math.isfinite(cs.vEgo) or (cs.vEgo >= 20 * CV.MPH_TO_MS and
+          not math.isfinite(cs.vEgo) or (cs.vEgo >= turn_signal_guidance_max(current_instruction(sm, now_ns) is not None) and
             (cs.steeringPressed or not self.signal_model.current(sm, now_ns))) or
           not device.started):
         return current_desire

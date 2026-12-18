@@ -17,6 +17,11 @@ from opendbc.car.toyota.prius_longitudinal import configured as prius_filter_con
 from opendbc.car.toyota.rav4h_filter import Rav4hCANParser, configured as rav4h_filter_configured
 from opendbc.car.toyota.values import ToyotaFlags, CAR, DBC, STEER_THRESHOLD, EPS_SCALE, uses_toyota_auto_hold_aeb
 
+# platforms whose Road Sign Assist stop sign field (RSA1.TSGN1_AUX) has been observed on recorded drives
+RSA_STOP_SIGN_CARS = frozenset({CAR.TOYOTA_RAV4_TSS2_2023})
+from opendbc.car.toyota.ars510_preferences import radar_pcs_fcw
+from opendbc.car.carlog import carlog
+
 ButtonType = structs.CarState.ButtonEvent.Type
 SteerControlType = structs.CarParams.SteerControlType
 
@@ -30,6 +35,32 @@ TEMP_STEER_FAULTS = (0, 9, 11, 21, 25)
 # - lka/lta msg drop out: 3 (recoverable)
 # - prolonged high driver torque: 17 (permanent)
 PERM_STEER_FAULTS = (3, 17)
+# - while the driver overpowers LTA in a tight low-speed turn the EPS can drop LTA_STATE
+#   to 0 for a frame or two (seen 40 ms on a RAV4 2025 hybrid with ~110 driver torque).
+#   Ride that out instead of reporting a fault: the driver is steering, and with AOL a
+#   temporary fault ends in an immediate "TAKE CONTROL" disengagement.
+LTA_STANDBY_BLIP_FRAMES = 100  # carState frames (100 Hz): 1 s (owner choice; was 0.25 s); longer stays a fault
+LTA_STANDBY_DRIVER_TORQUE = 50  # half of STEER_THRESHOLD: the driver's hands are still on it, not just past override
+
+
+def lta_temporary_fault(lta_state, driver_torque, standby_frames):
+  """(fault, standby_frames) for one carState frame of EPS_STATUS->LTA_STATE."""
+  standby_frames = standby_frames + 1 if lta_state == 0 else 0
+  blip = (lta_state == 0 and abs(driver_torque) > LTA_STANDBY_DRIVER_TORQUE and
+          standby_frames <= LTA_STANDBY_BLIP_FRAMES)
+  return lta_state in TEMP_STEER_FAULTS and not blip, standby_frames
+
+
+ARS510_DBC = "toyota_tss2_ars510"
+PCS_STATE_TIMEOUT_FRAMES = 50  # PCS_STATE is 10 Hz; drop a held alarm after 0.5 s without a frame
+# carstate runs at 100 Hz. The radar takes several seconds to boot, so only call the bus silent after 15 s without a frame.
+RADAR_SILENT_FRAMES = 1500
+# Before the first radar frame of a drive allow longer: on a recorded RAV4 drive (Alpha Long) the radar bus stayed quiet
+# for over 15 s after card started while the radar was being disabled, then came up normally.
+RADAR_NEVER_SEEN_FRAMES = 6000
+# REQUIRED_DECEL code -1 (-0.095 m/s^2) is this radar's idle value (99.4 % of a recorded drive); real requests were <= -0.67
+REQUIRED_DECEL_IDLE = -0.1
+RADAR_BUS_MESSAGES = ("PCS_STATE", "ACC_TARGET_3", "EVENT_OBJECT", "EVENT_STATE")
 
 
 def has_optional_prius_gap_button(CP):
@@ -40,7 +71,12 @@ def has_optional_prius_gap_button(CP):
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
-    self.pcs_fcw_cnt = 0
+    self.radar_pcs_alarm = False
+    self.lta_standby_frames = 0
+    self.radar_pcs_age = PCS_STATE_TIMEOUT_FRAMES
+    self.radar_silent_frames = 0
+    self.radar_frames_seen = 0
+    self.required_decel_event = None  # dict while the radar's short-TTC event is active
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     original_prius = prius_sdsu.configured(CP) or prius_advert_filter.configured(CP)
     self.eps_torque_scale = ((CP.safetyConfigs[0].safetyParam & 0xFF) / 100. if prius_advert_filter.configured(CP) else
@@ -59,6 +95,7 @@ class CarState(CarStateBase):
     self.accurate_steer_angle_seen = False
     self.angle_offset = FirstOrderFilter(None, 60.0, DT_CTRL, initialized=False)
     self.dashboard_limit = LimitTracker()
+    self.dashboard_stop_sign = None
 
     self.independent_pedal_driver_input = pedal.supports_standstill_resume(CP)
     self.pedal_ready = False
@@ -146,6 +183,12 @@ class CarState(CarStateBase):
         ret.steeringAngleOffsetDeg = self.angle_offset.x
         ret.steeringAngleDeg = torque_sensor_angle_deg - self.angle_offset.x
 
+    # The angle panda holds STEERING_LTA to while inactive (STEER_TORQUE_SENSOR->STEER_ANGLE, +/-1 CAN unit).
+    # The offset above is only learned below 90 deg, so a car started with the wheel at 90.5 deg sent 90.5 while
+    # panda measured 89.4: every LTA frame was blocked for 3 minutes and the EPS raised "LKAS Fault" (00000030).
+    self.lta_measured_angle_deg = (torque_sensor_angle_deg if self.accurate_steer_angle_seen else
+                                   ret.steeringAngleDeg + ret.steeringAngleOffsetDeg)
+
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
     ret.leftBlinker = cp.vl["BLINKERS_STATE"]["TURN_SIGNALS"] == 1
     ret.rightBlinker = cp.vl["BLINKERS_STATE"]["TURN_SIGNALS"] == 2
@@ -165,7 +208,9 @@ class CarState(CarStateBase):
       ret.steerFaultTemporary |= not (cp.eps_valid and stamp > 0 and stamp <= cp._last_update_nanos <= expiry)
 
     if self.CP.steerControlType == SteerControlType.angle:
-      ret.steerFaultTemporary = ret.steerFaultTemporary or cp.vl["EPS_STATUS"]["LTA_STATE"] in TEMP_STEER_FAULTS
+      lta_fault, self.lta_standby_frames = lta_temporary_fault(cp.vl["EPS_STATUS"]["LTA_STATE"], ret.steeringTorque,
+                                                               self.lta_standby_frames)
+      ret.steerFaultTemporary = ret.steerFaultTemporary or lta_fault
       ret.steerFaultPermanent = ret.steerFaultPermanent or cp.vl["EPS_STATUS"]["LTA_STATE"] in PERM_STEER_FAULTS
 
       # Lane Tracing Assist control is unavailable (EPS_STATUS->LTA_STATE=0) until
@@ -217,16 +262,11 @@ class CarState(CarStateBase):
         self.acc_type = cp_acc.vl["ACC_CONTROL"]["ACC_TYPE"]
       ret.stockFcw = bool(cp_acc.vl["PCS_HUD"]["FCW"])
 
-    # ARS510 radar-ACC cars with the radar disabled: read its PCS alarm on bus 1 since 0x411 is silenced
-    if Bus.radar in can_parsers and self.CP.flags & ToyotaFlags.ARS510_RADAR and self.CP.flags & ToyotaFlags.DISABLE_RADAR.value:
+    if Bus.radar in can_parsers:
       cp_radar = can_parsers[Bus.radar]
-      # PCS_STATE comes at 10 Hz and is not required, so a held alarm expires 0.5 s (50 updates) after the message stops
-      if cp_radar.vl_all["PCS_STATE"]["PCS_ALARM"]:
-        pcs = cp_radar.vl["PCS_STATE"]
-        self.pcs_fcw_cnt = 50 if (pcs["PCS_ALARM"] and pcs["POWER_UP"] == 0) else 0
-      else:
-        self.pcs_fcw_cnt = max(self.pcs_fcw_cnt - 1, 0)
-      ret.stockFcw = ret.stockFcw or self.pcs_fcw_cnt > 0
+      ret.stockFcw = ret.stockFcw or self.update_radar_pcs_alarm(cp_radar)
+      ret.radarBusSilent = self.update_radar_bus_silence(cp_radar)
+      self.update_required_decel_log(cp_radar, ret.vEgo)
 
     # some TSS2 cars have low speed lockout permanently set, so ignore on those cars
     # these cars are identified by an ACC_TYPE value of 2.
@@ -368,7 +408,75 @@ class CarState(CarStateBase):
       speed = int(cp_cam.vl["RSA1"]["SPDVAL1"])
       status, value_mps = toyota_sign(sign, speed)
       self.dashboard_limit.update(timestamp, status, value_mps, valid_until_ns=expiry)
+    # Road Sign Assist stop sign (undocumented TSGN1_AUX = 5, see the DBC). Optional observation for StarPilot's stop
+    # handling, never a control grant; only on the platform it was observed on. RSA1 is sent about once a second.
+    self.dashboard_stop_sign = None
+    if self.CP.carFingerprint in RSA_STOP_SIGN_CARS:
+      stamp = cp_cam.ts_nanos.get("RSA1", {}).get("TSGN1_AUX", 0)
+      if stamp > 0:
+        self.dashboard_stop_sign = (int(cp_cam.vl["RSA1"]["TSGN1"]) == 0 and int(cp_cam.vl["RSA1"]["TSGN1_AUX"]) == 5, stamp)
     return ret
+
+  def update_radar_bus_silence(self, cp_radar) -> bool:
+    """True after RADAR_SILENT_FRAMES without any radar-bus frame: the ARS510 receiver and T2 then have nothing to work with."""
+    limit = RADAR_SILENT_FRAMES if self.radar_frames_seen else RADAR_NEVER_SEEN_FRAMES
+    was_silent = self.radar_silent_frames >= limit
+    if any(len(cp_radar.vl_all[msg][sig]) for msg, sig in zip(RADAR_BUS_MESSAGES, ("PCS_ALARM", "TIMESTAMP", "OBJECT_DIST", "REQUIRED_DECEL"),
+                                                                strict=True)):
+      self.radar_silent_frames = 0
+      self.radar_frames_seen += 1
+    else:
+      self.radar_silent_frames = min(self.radar_silent_frames + 1, RADAR_NEVER_SEEN_FRAMES)
+    limit = RADAR_SILENT_FRAMES if self.radar_frames_seen else RADAR_NEVER_SEEN_FRAMES
+    silent = self.radar_silent_frames >= limit
+    if silent != was_silent:
+      # error level reaches errorLogMessage, which is kept in qlogs (uploaded automatically)
+      carlog.error({"event": "ars510_radar_bus", "silent": silent, "frames_seen_before": self.radar_frames_seen})
+    return silent
+
+  def update_required_decel_log(self, cp_radar, v_ego: float) -> None:
+    """Log-only (TODO T3): one summary line per radar short-TTC event, so qlogs show what REQUIRED_DECEL would have asked for."""
+    dists = cp_radar.vl_all["EVENT_OBJECT"]["OBJECT_DIST"]
+    reqs = cp_radar.vl_all["EVENT_STATE"]["REQUIRED_DECEL"]
+    if not dists and not reqs:
+      ev = self.required_decel_event
+      if ev is not None:
+        ev["stale"] += 1
+        if ev["stale"] > 50:  # 0.5 s with no 0x195/0x196 frame: close it
+          self._close_required_decel_event()
+      return
+    # OBJECT_DIST is filled continuously under Alpha Long (the event object follows the ACC car), so only a real
+    # REQUIRED_DECEL value below the idle code marks an event
+    active = any(r < REQUIRED_DECEL_IDLE for r in reqs)
+    ev = self.required_decel_event
+    if active:
+      if ev is None:
+        ev = self.required_decel_event = {"frames": 0, "stale": 0, "v_ego_start": round(v_ego, 2), "min_required_decel": 0.0,
+                                          "min_object_dist": float("inf")}
+      ev["frames"] += 1
+      ev["stale"] = 0
+      ev["min_required_decel"] = min([ev["min_required_decel"], *reqs])
+      ev["min_object_dist"] = min([ev["min_object_dist"], *(d for d in dists if d > 0)])
+    elif ev is not None:
+      self._close_required_decel_event()
+
+  def _close_required_decel_event(self) -> None:
+    ev, self.required_decel_event = self.required_decel_event, None
+    carlog.error({"event": "ars510_required_decel", "duration_s": round(ev["frames"] / 100, 2), "v_ego_start": ev["v_ego_start"],
+                  "min_required_decel": round(ev["min_required_decel"], 3),
+                  "min_object_dist": round(ev["min_object_dist"], 2) if ev["min_object_dist"] != float("inf") else None})
+
+  def update_radar_pcs_alarm(self, cp_radar) -> bool:
+    alarms = cp_radar.vl_all["PCS_STATE"]["PCS_ALARM"]
+    power_up = cp_radar.vl_all["PCS_STATE"]["POWER_UP"]
+    if alarms:
+      self.radar_pcs_age = 0
+      self.radar_pcs_alarm = any(a and not p for a, p in zip(alarms, power_up, strict=True))
+    else:
+      self.radar_pcs_age = min(self.radar_pcs_age + 1, PCS_STATE_TIMEOUT_FRAMES)
+      if self.radar_pcs_age >= PCS_STATE_TIMEOUT_FRAMES:
+        self.radar_pcs_alarm = False
+    return self.radar_pcs_alarm
 
   @staticmethod
   def get_can_parsers(CP):
@@ -437,7 +545,7 @@ class CarState(CarStateBase):
         {"alternate_main": alternate_sdsu_main} if legacy_advert else {})),
       Bus.cam: CANParser(dbc_name, cam_messages, 2),
     }
-    if CP.flags & ToyotaFlags.ARS510_RADAR and CP.flags & ToyotaFlags.DISABLE_RADAR.value:
-      # not required (nan), so a quiet radar bus never makes CAN invalid
-      parsers[Bus.radar] = CANParser("toyota_tss2_ars510", [("PCS_STATE", math.nan)], 1)
+    if radar_pcs_fcw(CP):
+      # optional (nan): a missing radar bus never makes CAN invalid, it only leaves the alarm off
+      parsers[Bus.radar] = CANParser(ARS510_DBC, [(msg, float('nan')) for msg in RADAR_BUS_MESSAGES], 1)
     return parsers

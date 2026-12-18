@@ -134,6 +134,8 @@ enum class EventName_91f1992a1f77fb03: uint16_t {
   USER_BOOKMARK_NOT_PAIRED,
   STARTUP_CRUISE_CANCELED,
   SLEEP_WARNING,
+  RADAR_NO_DATA,
+  RADAR_NO_TARGET,
 };
 CAPNP_DECLARE_ENUM(EventName, 91f1992a1f77fb03);
 CAPNP_DECLARE_SCHEMA(d692e23d1a247d99);
@@ -7458,6 +7460,8 @@ public:
   inline bool hasRadarErrors() const;
   inline  ::cereal::RadarData::Error::Reader getRadarErrors() const;
 
+  inline bool getRadarNoTarget() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -7512,6 +7516,9 @@ public:
   inline  ::cereal::RadarData::Error::Builder initRadarErrors();
   inline void adoptRadarErrors(::capnp::Orphan< ::cereal::RadarData::Error>&& value);
   inline ::capnp::Orphan< ::cereal::RadarData::Error> disownRadarErrors();
+
+  inline bool getRadarNoTarget();
+  inline void setRadarNoTarget(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -30803,6 +30810,20 @@ inline void RadarState::Builder::adoptRadarErrors(
 inline ::capnp::Orphan< ::cereal::RadarData::Error> RadarState::Builder::disownRadarErrors() {
   return ::capnp::_::PointerHelpers< ::cereal::RadarData::Error>::disown(_builder.getPointerField(
       ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+
+inline bool RadarState::Reader::getRadarNoTarget() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<48>() * ::capnp::ELEMENTS);
+}
+
+inline bool RadarState::Builder::getRadarNoTarget() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<48>() * ::capnp::ELEMENTS);
+}
+inline void RadarState::Builder::setRadarNoTarget(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<48>() * ::capnp::ELEMENTS, value);
 }
 
 inline float RadarState::LeadData::Reader::getDRel() const {

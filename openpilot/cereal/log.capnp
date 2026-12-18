@@ -131,6 +131,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     aeb @92;
     userBookmark @95;
     userBookmarkNotPaired @104;
+    radarNoData @107;
+    radarNoTarget @108;
     excessiveActuation @96;
     bigModelLoading @100;
     bigModelFailed @102;
@@ -739,6 +741,8 @@ struct ChestnutState {
 struct RadarState @0x9a185389d6fdd05f {
   mdMonoTime @6 :UInt64;  # for debugging
   radarErrors @13 :Car.RadarData.Error;
+  # Toyota ARS510: a confident vision lead for a while, but the radar never reported an ACC target this drive
+  radarNoTarget @14 :Bool;
 
   leadOne @3 :LeadData;
   leadTwo @4 :LeadData;

@@ -47,6 +47,8 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
+from openpilot.starpilot.lateral.adjacent_lane_evidence import (ROAD_EDGE_GUIDED_MIN_CLEARANCE_M, ROAD_EDGE_MIN_CLEARANCE_M,
+                                                                road_edge_too_close, target_line_distance)
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
@@ -62,7 +64,8 @@ from openpilot.starpilot.car.gm.model_smoothing import seconds as bolt_smoothing
 from openpilot.starpilot.models.status import ModelVariant
 from openpilot.starpilot.models.startup import report_load_timeout, wait_for_chestnut_power
 from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT
-from openpilot.starpilot.navigation.intent import TurnIntent, matching_turn_signal
+from openpilot.starpilot.navigation.intent import (TurnIntent, guided_toward, matching_turn_distance, matching_turn_signal,
+                                                   navigation_guiding)
 from openpilot.starpilot.models.catalog import BUNDLED_CURRENT, BY_ID, DEFAULT_SMALL, DEFAULT_SMALL_SHA256
 from openpilot.starpilot.models.runner import CatalogModelState, load_verified_model
 from openpilot.starpilot.models.chronos import ChronosModelState, light_warp_matrix
@@ -619,8 +622,7 @@ def main(demo=False):
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
-                                     supported=turn_supported, model_stop=bool(prev_action.shouldStop),
-                                     waiting_for_lane=DH.waiting_for_lane(sm["carState"]))
+                                     supported=turn_supported, model_stop=bool(prev_action.shouldStop))
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -781,15 +783,25 @@ def main(demo=False):
                                                   navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
+      guided_side = guided_toward(sm, mono_now_ns, direction, supported=navigation_turn.automatic_turn_enabled)
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
-                navigation_turn=signal_turn, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
+                navigation_turn=signal_turn or matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
+                road_edge_blocked=road_edge_too_close(modelv2_send.modelV2, direction,
+                  ROAD_EDGE_GUIDED_MIN_CLEARANCE_M if guided_side else ROAD_EDGE_MIN_CLEARANCE_M),
+                navigation_guiding=navigation_guiding(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
+                turn_distance_m=matching_turn_distance(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
+                target_line_m=target_line_distance(modelv2_send.modelV2, direction))
+      if DH.bsm_aborted:
+        cloudlog.event("lane_change.bsm_abort", direction=int(direction), v_ego=float(car_state.vEgo),
+                       target_line_m=target_line_distance(modelv2_send.modelV2, direction))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
       phase = {"manualRequired": StatusPhase.MANUAL_REQUIRED, "waitingForDelay": StatusPhase.WAITING_FOR_DELAY,
-               "laneUnavailable": StatusPhase.LANE_UNAVAILABLE, "blindspotBlocked": StatusPhase.BLINDSPOT_BLOCKED}[DH.auto_status]
+               "laneUnavailable": StatusPhase.LANE_UNAVAILABLE, "blindspotBlocked": StatusPhase.BLINDSPOT_BLOCKED,
+               "roadEdgeBlocked": StatusPhase.ROAD_EDGE_BLOCKED}[DH.auto_status]
       status_direction = (StatusDirection.LEFT if DH.lane_change_direction == log.LaneChangeDirection.left else
                           StatusDirection.RIGHT if DH.lane_change_direction == log.LaneChangeDirection.right else StatusDirection.NONE)
       lane_status = LaneChangeStatus(lane_status_session, lane_status_sequence,

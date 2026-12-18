@@ -33,7 +33,16 @@ SPEED, ACCEL = 0, 1     # Kalman filter states enum
 
 # stationary qualification parameters
 V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
+NO_TARGET_VISION_S = 10.  # s of confident vision lead (cumulative) before calling the ARS510 ACC target empty
+NO_TARGET_MIN_PROB = 0.9
+NO_TARGET_MAX_DIST = 60.  # m; the radar's ACC target should certainly cover a lead this close
+NO_TARGET_MIN_SPEED = 5.  # m/s
 
+# ARS510: lead acceleration from the radar's own REL_ACCEL (+ ego accel) instead of differentiating vLead.
+# On two RAV4 drives it matched the Kalman estimate (r=0.93, bias -0.1 m/s^2) and led it by ~0.45 s; a 0.1 s
+# low-pass brings its noise down to the Kalman level and still leads by ~0.35 s (docs 32 section 5).
+RADAR_ACCEL_RC = 0.1
+RADAR_ACCEL_DT = 0.06  # ARS510 record period (~16 Hz; radard feeds each record once)
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
 RAW_TRACK_MIN_CNT = 5  # 20 Hz updates
@@ -90,8 +99,9 @@ class Track:
     self.K_C = kalman_params.C
     self.K_K = kalman_params.K
     self.kf = KF1D([[v_lead], [0.0]], self.K_A, self.K_C, self.K_K)
+    self.aLeadRadar: FirstOrderFilter | None = None
 
-  def update(self, d_rel: float, y_rel: float, v_rel: float, v_lead: float):
+  def update(self, d_rel: float, y_rel: float, v_rel: float, v_lead: float, a_lead: float | None = None):
     # relative values, copy
     self.dRel = d_rel   # LONG_DIST
     self.yRel = y_rel   # -LAT_DIST
@@ -104,6 +114,13 @@ class Track:
 
     self.vLeadK = float(self.kf.x[SPEED][0])
     self.aLeadK = float(self.kf.x[ACCEL][0])
+    if a_lead is not None and math.isfinite(a_lead):
+      # measured lead acceleration (ARS510): low-passed, replaces the Kalman derivative
+      if self.aLeadRadar is None:
+        self.aLeadRadar = FirstOrderFilter(a_lead, RADAR_ACCEL_RC, RADAR_ACCEL_DT)
+      else:
+        self.aLeadRadar.update(a_lead)
+      self.aLeadK = float(self.aLeadRadar.x)
 
     # Learn if constant acceleration
     if abs(self.aLeadK) < 0.5:
@@ -293,9 +310,25 @@ def model_path(model) -> tuple[np.ndarray, np.ndarray] | None:
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
-               path_aware_low_speed: bool = False, ford_raw_radar: bool = False, tesla_preap_radar: bool = False):
+               path_aware_low_speed: bool = False, ford_raw_radar: bool = False, tesla_preap_radar: bool = False,
+               dedupe_radar: bool = False, radar_accel: bool = False):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
+    self.radar_accel = radar_accel
+    # ARS510 publishes ~16 Hz but radard runs at 20 Hz: feed each radar record to the Kalman filters once
+    self.dedupe_radar = dedupe_radar
+    self.last_radar_mono = -1
+    self.radar_fresh = False
+    # ARS510 diagnostic: radar bus alive but its ACC target stays empty while vision clearly sees a lead
+    self.no_target_check = dedupe_radar
+    self.radar_target_seen = False
+    self.vision_only_s = 0.0
+    self.radar_no_target = False
+    # Log-only B cap (TODO T4): ARS510 radars only, never feeds the planner
+    self.brake_cap = self.brake_cap_log = None
+    if dedupe_radar:
+      from openpilot.selfdrive.controls.lib.radar_brake_cap import CapEpisodeLog, RadarBrakeCap
+      self.brake_cap, self.brake_cap_log = RadarBrakeCap(), CapEpisodeLog()
     self.tracks: dict[int, Track] = {}
     self.ford_raw_radar = ford_raw_radar
     self.raw_tracks: dict[int, Track] = {}
@@ -315,6 +348,7 @@ class RadarD:
 
     self.v_ego = 0.0
     self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
+    self.a_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
     self.last_v_ego_frame = -1
 
     self.radar_state: capnp._DynamicStructBuilder | None = None
@@ -402,7 +436,7 @@ class RadarD:
         frame.model_eof_boot_ns - frame.expected_boot_minus_mono_ns - frame.sample_skew_ns + MODEL_EOF_MAX_AGE_NS,
       )
 
-  def _update_tracks(self, tracks: dict[int, Track], ar_pts: dict[int, list[float]]) -> None:
+  def _update_tracks(self, tracks: dict[int, Track], ar_pts: dict[int, list], fresh: bool = True) -> None:
     # *** remove missing points from meta data ***
     for ids in list(tracks.keys()):
       if ids not in ar_pts:
@@ -416,9 +450,13 @@ class RadarD:
       v_lead = rpt[2] + self.v_ego_hist[0]
 
       # create the track if it doesn't exist or it's a new track
-      if ids not in tracks:
+      is_new = ids not in tracks
+      if is_new:
         tracks[ids] = Track(ids, v_lead, self.kalman_params)
-      tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
+      if fresh or is_new:
+        # align a_ego like v_ego; aRel is relative to ego
+        a_lead = rpt[3] + self.a_ego_hist[0] if len(rpt) > 3 and rpt[3] is not None else None
+        tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead, a_lead)
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -426,6 +464,7 @@ class RadarD:
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
       self.v_ego = sm['carState'].vEgo
       self.v_ego_hist.append(self.v_ego)
+      self.a_ego_hist.append(sm['carState'].aEgo)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
     if self.honda_bosch_a is not None:
@@ -433,11 +472,17 @@ class RadarD:
     elif self.tesla_preap is not None:
       self.tesla_preap.update_tracks(sm, rr, self)
     else:
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.deprecated.aRel if self.radar_accel else None] for pt in rr.points}
+      radar_fresh = True
+      if self.dedupe_radar:
+        radar_mono = int(sm.logMonoTime['radarTracks'])
+        radar_fresh = radar_mono != self.last_radar_mono
+        self.last_radar_mono = radar_mono
+      self.radar_fresh = radar_fresh
       if self.ford_raw_radar:
-        self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})
+        self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE}, radar_fresh)
         ar_pts = {ids: rpt for ids, rpt in ar_pts.items() if ids < RAW_RADAR_TRACK_ID_BASE}
-      self._update_tracks(self.tracks, ar_pts)
+      self._update_tracks(self.tracks, ar_pts, radar_fresh)
 
     # *** publish radarState ***
     self.radar_state_valid = self.tesla_preap.valid(sm) if self.tesla_preap is not None else sm.all_checks()
@@ -483,8 +528,39 @@ class RadarD:
                                     self.raw_tracks, self.tracks, self.raw_lead_holds[1], self.ford_lead_memory[1])
         self.radar_state.leadOne = lead_one
         self.radar_state.leadTwo = lead_two
+    if self.brake_cap is not None and self.radar_fresh:
+      self._log_brake_cap(sm, rr)
+    if self.no_target_check:
+      self._check_radar_no_target(sm, rr)
+    self.radar_state.radarNoTarget = self.radar_no_target
     if self.adjacent_enabled:
       self._qualified_adjacent(sm, rr)
+
+  def _check_radar_no_target(self, sm: messaging.SubMaster, rr: car.RadarData) -> None:
+    """Latch radarNoTarget after NO_TARGET_VISION_S of confident close vision leads with no radar point at all this drive.
+
+    Covers the case the bus-silence check cannot: the radar keeps sending (PCS_STATE etc.) but, with its ACC disabled
+    under Alpha Long, never reports a target, so radard silently runs vision-only."""
+    if self.radar_target_seen or self.radar_no_target:
+      return
+    if len(rr.points):
+      self.radar_target_seen = True
+      return
+    leads = sm['modelV2'].leadsV3
+    if (len(leads) and leads[0].prob > NO_TARGET_MIN_PROB and len(leads[0].x) and leads[0].x[0] < NO_TARGET_MAX_DIST and
+        self.v_ego > NO_TARGET_MIN_SPEED):
+      self.vision_only_s += DT_MDL
+      if self.vision_only_s >= NO_TARGET_VISION_S:
+        self.radar_no_target = True
+        cloudlog.error({"event": "ars510_no_acc_target", "vision_lead_s": round(self.vision_only_s, 1)})
+
+  def _log_brake_cap(self, sm: messaging.SubMaster, rr: car.RadarData) -> None:
+    t = sm.logMonoTime['radarTracks'] * 1e-9
+    res = self.brake_cap.update(t, rr.points, self.v_ego, unavailable=any(rr.errors.to_dict().values()))
+    lead = self.radar_state.leadOne
+    summary = self.brake_cap_log.update(t, res, self.v_ego, bool(lead.present), bool(lead.radar))
+    if summary is not None:
+      cloudlog.error(summary)  # error level reaches errorLogMessage, which is kept in qlogs
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -540,10 +616,14 @@ def main() -> None:
   from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
   from openpilot.starpilot.car.tesla.preap_radard import is_preap_radar
   honda_bosch_a = CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and not CP.radarUnavailable
+  from opendbc.car.toyota.values import ToyotaFlags
+  ars510 = CP.brand == "toyota" and bool(getattr(CP, "flags", 0) & ToyotaFlags.ARS510_RADAR) and not CP.radarUnavailable
+  # radar-measured lead acceleration: only with Alpha Long + the ARS510 radar option (openpilot owns longitudinal)
+  radar_accel = ars510 and bool(CP.flags & ToyotaFlags.DISABLE_RADAR)
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
-              tesla_preap_radar=is_preap_radar(CP))
+              tesla_preap_radar=is_preap_radar(CP), dedupe_radar=ars510, radar_accel=radar_accel)
   set_core_affinity([3, 5])
 
   while 1:

@@ -28,6 +28,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.navigation.intent import NAVIGATION_BRAKE_MAGNITUDE, cruise_ceiling as navigation_ceiling
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
+from openpilot.starpilot.rav4.hotspot_control import planner_cap_mps as hotspot_planner_cap
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.car.tesla.follow_dial import planner_follow as planner_dial_follow
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
@@ -57,6 +58,11 @@ from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
+# Faster Takeoffs raises the low-speed accel ceiling. It applies for this long after leaving a standstill only, so a slow
+# roll (e.g. finishing a turn at 6 mph) is not treated as a launch: on a recorded RAV4 drive that re-accelerated at
+# 2.8 m/s^2 from 6 to 17 mph right after a turn.
+TAKEOFF_WINDOW_S = 5.0
+TAKEOFF_STANDSTILL_SPEED = 0.25  # m/s
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2
@@ -154,6 +160,9 @@ class LongitudinalPlanner:
     self.stop_speed = tuning.get("stop_speed", .3)
     self.max_accel_override = tuning.get("max_accel")
     self.mpc = LongitudinalMpc(dt=dt)
+    self.takeoff_window_s = 0.0
+    from opendbc.car.toyota.ars510_preferences import radar_pcs_fcw
+    self.mpc.radar_confirmed_fcw = radar_pcs_fcw(CP)
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
     self.dt = dt
@@ -188,6 +197,7 @@ class LongitudinalPlanner:
     self.j_desired_trajectory = np.zeros(CONTROL_N)
     self.last_cruise_ceiling_status = "absent"
     self.last_curve_ceiling_status = "absent"
+    self.last_hotspot_cap_mps = None
     self.last_curve_ceiling_applied = False
     self.profile_smoother = ProfileSmoother()
     self.last_profile: AppliedProfile | None = None
@@ -226,7 +236,12 @@ class LongitudinalPlanner:
                                not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)))
     model_y_turn_takeoff = self.CP.carFingerprint == 'TESLA_MODEL_Y' and (
       sm['carState'].leftBlinker or sm['carState'].rightBlinker)
-    faster_takeoffs = bool(faster_lead_takeoff and not model_y_no_lead_takeoff and not model_y_turn_takeoff)
+    car_state = sm['carState']
+    if car_state.standstill or car_state.vEgo < TAKEOFF_STANDSTILL_SPEED:
+      self.takeoff_window_s = TAKEOFF_WINDOW_S
+    else:
+      self.takeoff_window_s = max(0.0, self.takeoff_window_s - self.dt)
+    faster_takeoffs = bool(faster_lead_takeoff and not model_y_no_lead_takeoff and not model_y_turn_takeoff) and self.takeoff_window_s > 0.0
     accel_ceiling = TAKEOFF_ACCEL_MAX if faster_takeoffs else ACCEL_MAX
     if self.max_accel_override is not None:
       accel_ceiling = min(accel_ceiling, self.max_accel_override)
@@ -391,6 +406,11 @@ class LongitudinalPlanner:
                          if profile_eligible else None)
     if navigation_target is not None:
       v_cruise = min(v_cruise, navigation_target)
+    # RAV4 hotspot speed cap (starpilot/rav4/hotspot_control): only enabled spots, only ever lower
+    hotspot_target = hotspot_planner_cap(self.CP, sm, sample_now_ns, v_cruise) if profile_eligible else None
+    self.last_hotspot_cap_mps = hotspot_target
+    if hotspot_target is not None:
+      v_cruise = min(v_cruise, hotspot_target)
     coast_plan = None
     if wheel_coast is not None:
       owner, wheel_params = wheel_coast
@@ -413,6 +433,9 @@ class LongitudinalPlanner:
     self.fcw = self.mpc.crash_cnt > 2 and not sm['carState'].standstill
     if self.CP.carFingerprint in ('SUBARU_CROSSTREK_2025', 'SUBARU_IMPREZA_2025'):
       self.fcw = self.fcw and should_trigger_planner_fcw(sm['radarState'].leadOne, float(v_ego))
+    elif self.mpc.radar_confirmed_fcw and float(sm['radarState'].leadOne.modelProb) <= 0.9:
+      # radar-confirmed lead below the vision threshold: also require a short time to collision while closing
+      self.fcw = self.fcw and should_trigger_planner_fcw(sm['radarState'].leadOne, float(v_ego), True)
     if self.fcw:
       cloudlog.info("FCW triggered")
 
@@ -688,7 +711,7 @@ class LongitudinalPlanner:
       follow_seconds=float(self.mpc.params[0, 4]), mpc_target=output_a_target_mpc,
       cruise_target=self.a_cruise, model_target=output_a_target_e2e, stopping=self.output_should_stop,
       force_stop=self.force_stop_plan.forcing, traffic_mode=traffic_mode, accel_min=ACCEL_MIN)
-    if faster_lead_takeoff:
+    if faster_takeoffs:  # within the takeoff window only (see TAKEOFF_WINDOW_S)
       # Dom takeoff bypasses the standstill cruise slew, never its final bounds.
       takeoff_max = accel_ceiling if sm['selfdriveState'].experimentalMode else get_max_accel(v_ego, faster_takeoffs)
       if selected_acceleration is not None and not sm['selfdriveState'].experimentalMode:

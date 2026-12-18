@@ -1185,6 +1185,8 @@ public:
 
   inline bool getCarNotReady() const;
 
+  inline bool getRadarBusSilent() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -1383,6 +1385,9 @@ public:
 
   inline bool getCarNotReady();
   inline void setCarNotReady(bool value);
+
+  inline bool getRadarBusSilent();
+  inline void setRadarBusSilent(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -6168,6 +6173,20 @@ inline bool CarState::Builder::getCarNotReady() {
 inline void CarState::Builder::setCarNotReady(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<372>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarState::Reader::getRadarBusSilent() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<373>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarState::Builder::getRadarBusSilent() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<373>() * ::capnp::ELEMENTS);
+}
+inline void CarState::Builder::setRadarBusSilent(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<373>() * ::capnp::ELEMENTS, value);
 }
 
 inline float CarState::WheelSpeeds::Reader::getFl() const {

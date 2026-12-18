@@ -21,7 +21,9 @@ import openpilot.cereal.messaging as messaging
 
 
 def main():
-  config_realtime_process(5, Priority.CTRL_LOW)
+  # Core 5 also carries selfdrived and radard; on some boots it ran 93-97% busy and selfdrived lagged at speed
+  # (0000002d rt933.6). Core 6 (controlsd alone) sat at 20-74%, so plannerd may use either.
+  config_realtime_process([5, 6], Priority.CTRL_LOW)
 
   cloudlog.info("plannerd is waiting for CarParams")
   params = Params()

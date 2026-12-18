@@ -96,6 +96,7 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 HKG_ANGLE_LIMIT_WARNING_DEG = 176.0
 HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
+RADAR_NO_TARGET_ALERT_FRAMES = 1000  # 10 s at 100 Hz
 
 class SelfdriveD:
   def __init__(self, CP=None):
@@ -160,6 +161,7 @@ class SelfdriveD:
     self.conditional_result = ConsumerResult(False, False, 'disabled')
 
     self.car_events = CarEvents(self.CP)
+    self.radar_no_target_frames = 0
     from openpilot.starpilot.car.tesla.stock_events import StockCruiseConsumer
     self.tesla_stock_consumer = StockCruiseConsumer(self.CP)
     self.tesla_stock_alerts = []
@@ -652,6 +654,9 @@ class SelfdriveD:
         self.events.add(EventName.radarTempUnavailable)
       elif errors.radarFault or errors.wrongConfig:
         self.events.add(EventName.radarFault)
+      if self.sm['radarState'].radarNoTarget and self.radar_no_target_frames < RADAR_NO_TARGET_ALERT_FRAMES:
+        self.radar_no_target_frames += 1  # once per drive, 10 s; radard latches the flag
+        self.events.add(EventName.radarNoTarget)
     hardware_events_added = len(self.events) - num_events
 
     from openpilot.starpilot.car.hyundai.aol import source_deadline_supported
@@ -759,6 +764,11 @@ class SelfdriveD:
     elif self.sm['modelV2'].meta.laneChangeState in (LaneChangeState.laneChangeStarting,
                                                     LaneChangeState.laneChangeFinishing):
       self.events.add(EventName.laneChange)
+      # Past the line the change finishes (DesireHelper aborts only before it), but still warn.
+      direction = self.sm['modelV2'].meta.laneChangeDirection
+      if (CS.leftBlindspot and direction == LaneChangeDirection.left) or \
+         (CS.rightBlindspot and direction == LaneChangeDirection.right):
+        self.events.add(EventName.laneChangeBlocked)
 
     num_can_events = len(self.events)
     if CS.canTimeout:
@@ -1440,6 +1450,15 @@ class SelfdriveD:
       alerts.append(notification)
     if not recovery.monitor.visible(now_ns):
       clear_event_types.add(RADAR_RECOVERY_EVENT)
+    # RAV4 hotspot notifications (rav4_hotspotd): notification only, never changes control
+    from openpilot.starpilot.rav4.hotspot_alert import EVENT_TYPE as RAV4_HOTSPOT_EVENT, HotspotAlert
+    if not hasattr(self, 'rav4_hotspot_alert'):
+      self.rav4_hotspot_alert = HotspotAlert(self.CP)
+    hotspot_alert = self.rav4_hotspot_alert.update(time.monotonic_ns())
+    if hotspot_alert is not None:
+      alerts.append(hotspot_alert)
+    else:
+      clear_event_types.add(RAV4_HOTSPOT_EVENT)
     # A cold/unarmed fault classification is not a pause of expected steering.
     # Qualified availability retention already carries both fields even while
     # ordinary cruise is disabled; this only selects its presentation.
@@ -1522,6 +1541,7 @@ class SelfdriveD:
         selected.audible_alert == log.SelfdriveState.AudibleAlert.prompt),
       requested_until_ns=getattr(self, 'aol_availability_chime_until_ns', 0))
     recovery.selected(self.AM.current_alert)
+    self.rav4_hotspot_alert.selected(self.AM.current_alert, time.monotonic_ns())
 
   def ordinary_source_availability(self, CS, now_ns, native=None):
     """Classify lost host source; never renew a command or change engagement."""

@@ -287,3 +287,85 @@ def test_native_navigation_approach_has_braking_capacity_without_changing_cruise
           assert planner.a_cruise >= -max(1., {'sport': 2.4, 'standard': 1.2}.get(response, 0.))
         else:
           assert cruise.call_args.kwargs['base_brake_floor'] == -{None: .5, 'eco': .6, 'standard': 1.2, 'sport': 2.4}[response]
+
+
+@pytest.mark.parametrize('mph,distance,turn', [
+  (32., 101., False),  # 00000011 rt130: far out
+  (38., 189., False),  # 00000011 rt245: lane change toward the pocket
+  (26.7, 107., False), # 00000011 rt252: the actual pocket lane change
+  (24.2, 63., False),  # 00000010 rt370: pocket lane change
+  (17.5, 56., False),  # 0000000f rt212: pocket lane change
+  (13., 28., True),    # 0000000f rt217: in the pocket, the turn itself
+  (21., 30., True),
+  (12., 35., True),
+  (26., 30., False),   # too fast to be turning here
+])
+def test_matching_signal_is_a_turn_only_inside_the_turn_window(sm, mph, distance, turn):
+  from openpilot.starpilot.navigation.intent import matching_turn_signal
+  cs = sm['carState']
+  nav = sm['starpilotNavigation'].navigation
+  nav.instruction.maneuverModifier = 'left'
+  nav.instruction.distanceMeters = distance
+  cs.leftBlinker, cs.rightBlinker, cs.vEgo = True, False, mph * CV.MPH_TO_MS
+  assert matching_turn_signal(sm, NOW, supported=True) is turn
+
+
+def test_far_matching_turn_signal_starts_automatic_lane_change(sm):
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+  from openpilot.starpilot.navigation.intent import matching_turn_signal
+  from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
+  cs = sm['carState']
+  nav = sm['starpilotNavigation'].navigation
+  nav.instruction.maneuverModifier = 'left'
+  nav.instruction.distanceMeters = 150.
+  cs.leftBlinker, cs.rightBlinker, cs.vEgo = True, False, 35. * CV.MPH_TO_MS
+  cs.steeringPressed, cs.steeringTorque = False, 0.
+  helper = DesireHelper(LaneChangePolicy(auto_lane_change=True, auto_delay_s=0.0))
+  turn = matching_turn_signal(sm, NOW, supported=True)
+  assert not turn
+  helper.update(cs, True, 0., auto_evidence=True, engaged=True, navigation_turn=turn)
+  assert helper.lane_change_state == log.LaneChangeState.preLaneChange
+  helper.update(cs, True, 0., auto_evidence=True, engaged=True, navigation_turn=turn)
+  assert helper.lane_change_state == log.LaneChangeState.laneChangeStarting
+
+
+@pytest.mark.parametrize('mph,guiding,expected', [
+  (15., True, log.LaneChangeState.preLaneChange),   # route guiding: 12 mph floor
+  (11., True, log.LaneChangeState.off),
+  (15., False, log.LaneChangeState.off),            # no route: upstream 20 mph
+  (21., False, log.LaneChangeState.preLaneChange),
+])
+def test_turn_signal_guidance_floor_follows_navigation(sm, mph, guiding, expected):
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+  from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
+  cs = sm['carState']
+  cs.leftBlinker, cs.rightBlinker, cs.vEgo = True, False, mph * CV.MPH_TO_MS
+  cs.steeringPressed, cs.steeringTorque = False, 0.
+  helper = DesireHelper(LaneChangePolicy(turn_signal_guidance=True))
+  helper.update(cs, True, 0., navigation_guiding=guiding)
+  assert helper.lane_change_state == expected
+
+
+def test_navigation_guiding_needs_support_and_a_fresh_route(sm):
+  from openpilot.starpilot.navigation.intent import navigation_guiding
+  assert navigation_guiding(sm, NOW, supported=True)
+  assert not navigation_guiding(sm, NOW, supported=False)
+  sm['starpilotNavigation'].navigation.status = 'arrived'
+  assert not navigation_guiding(sm, NOW, supported=True)
+
+
+@pytest.mark.parametrize('modifier,distance,direction,expected', [
+  ('right', 188., 1, True), ('slightRight', 300., 1, True), ('right', 188., -1, False),
+  ('left', 72., -1, True), ('right', 450., 1, False), ('straight', 50., 1, False)])
+def test_guided_toward_matches_side_and_distance(sm, modifier, distance, direction, expected):
+  # 0000001e rt945: "turn right 188 m" with the right signal on while a turn lane opened on the ramp
+  from openpilot.starpilot.navigation.intent import guided_toward
+  sm['starpilotNavigation'].navigation.instruction = NS(maneuverType='turn', maneuverModifier=modifier, distanceMeters=distance)
+  assert guided_toward(sm, NOW, direction, supported=True) == expected
+  assert not guided_toward(sm, NOW, direction, supported=False)
+
+
+def test_guided_toward_needs_guiding(sm):
+  from openpilot.starpilot.navigation.intent import guided_toward
+  sm['starpilotNavigation'].navigation.status = 'routing'
+  assert not guided_toward(sm, NOW, 1, supported=True)
