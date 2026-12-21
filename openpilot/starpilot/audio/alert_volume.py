@@ -22,6 +22,15 @@ VOLUMES = (
   (ACC_ENGAGE_VOLUME, "Cruise Engage / Disengage", 0),
   ("PromptVolume", "General Prompt", 0),
 )
+# Hard ceiling for the critical (warning soft/immediate and DM critical-max) waveforms. The stock ramp goes to 1.0, which
+# is too loud to keep driving at when a false driver-monitoring alarm fires. 0.5 amplitude is -6 dB: still unmistakable.
+CRITICAL_GAIN_CAP = 0.5
+
+
+def cap_critical_gain(gain: float) -> float:
+  return min(gain, CRITICAL_GAIN_CAP)
+
+
 SPECS = {key: (label, minimum) for key, label, minimum in VOLUMES}
 SPECS["EngageVolume"] = ("Engagement Chime", 0)
 SPECS["DisengageVolume"] = ("Disengagement Alert", 0)

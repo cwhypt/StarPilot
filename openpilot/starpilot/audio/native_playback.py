@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.starpilot.audio.alert_volume import effective_volume
+from openpilot.starpilot.audio.alert_volume import cap_critical_gain, effective_volume
+
+CRITICAL_MAX = -1  # soundd's internal key for the DM critical-max waveform
 
 LIBRARY = Path(__file__).with_name('native') / 'libaudio_mixer.so'
 TIMING_HEADER = ('abi', 'row_words', 'capacity', 'total_recorded', 'first_underflow', 'frozen',
@@ -166,6 +168,8 @@ class NativePlayback:
     if key is not None:
       gain = effective_volume(key, owner.saved_volumes.get(key), gain,
                               immediate_ramp=owner.current_volume if alert in self.critical_alerts else None)
+    if alert in self.critical_alerts or sound == CRITICAL_MAX:
+      gain = cap_critical_gain(gain)
     if owner.comma_speaker_muted:
       gain = 0.0
     length = len(samples) if samples is not None else 1

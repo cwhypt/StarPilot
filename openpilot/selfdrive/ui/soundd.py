@@ -14,7 +14,7 @@ from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.params import Params
 from openpilot.starpilot.aol.wire import INTENT_SERVICE
-from openpilot.starpilot.audio.alert_volume import ACC_ENGAGE_VOLUME, AOL_ENGAGE_VOLUME, AUTO, VOLUMES, effective_volume, read_volume
+from openpilot.starpilot.audio.alert_volume import ACC_ENGAGE_VOLUME, AOL_ENGAGE_VOLUME, AUTO, VOLUMES, cap_critical_gain, effective_volume, read_volume
 from openpilot.starpilot.audio.axis_alerts import AxisAlerts
 from openpilot.starpilot.audio.sound_pack import PACK_ROOT, SoundPackLoader, migrate_removed_selection
 
@@ -158,6 +158,8 @@ class Soundd:
     gain = ambient if key is None else effective_volume(
       key, self.saved_volumes.get(key), ambient,
       immediate_ramp=self.current_volume if producing_alert in (AudibleAlert.warningSoft, AudibleAlert.warningImmediate) else None)
+    if producing_alert in (AudibleAlert.warningSoft, AudibleAlert.warningImmediate) or getattr(self, "current_sound", None) == CRITICAL_MAX:
+      gain = cap_critical_gain(gain)
     if self.comma_speaker_muted:
       gain = 0.0
     return ret * gain
