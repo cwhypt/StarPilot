@@ -14,7 +14,7 @@ set -u
 OP=${OP:-/data/openpilot}
 STATE=${STATE:-/data/rav4_update}
 REPO=${REPO:-https://github.com/cwhypt/StarPilot.git}
-BRANCH=${BRANCH:-rav4h-alpha-long-radar-on-7.0}
+BRANCH=${BRANCH:-rav4h-on-stable-1216}
 PY=/usr/local/venv/bin/python
 SESSION=rav4update
 TESTS="openpilot/starpilot/conditional_mode/tests opendbc_repo/opendbc/car/toyota/tests/test_lta_range.py
