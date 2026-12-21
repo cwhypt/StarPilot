@@ -12,10 +12,13 @@
 #   bash /data/phone_pull.sh --last 3                          # the newest 3 drives
 #   bash /data/phone_pull.sh --all
 #   bash /data/phone_pull.sh --list | --clean
+#   bash /data/phone_pull.sh --params                          # only save all params (no drives needed)
 #   DATA=~/fakecomma/data bash phone_pull.sh ...              # rehearse on a Mac (bash 3.2 / BSD tools are fine)
 #
 # --content: video (rlog+qlog+qcamera, default) | logs (rlog+qlog) | qlog | all (+ full-res cameras)
 # Every tar carries report-<route>/info.txt (code commit, a few params, model preferences); cheap, no analysis.
+# Every tar also carries report-<route>/params_backup.json: ALL params of the device (every file in params/d, also the
+# ones the settings snapshot leaves out), as {name: raw string}; params_restore.py reads this format. --no-params skips it.
 # The radar/longitudinal analysis runs on the computer instead: tools/rav4/analyze_drives.sh <tar or folder>.
 # --yes:     do not ask before packing (implied by the non-menu options)
 # --time / --segs only apply when exactly one drive is picked.
@@ -26,7 +29,7 @@ EXPORT=${EXPORT:-$DATA/export}
 PY=/usr/local/venv/bin/python
 OP=$DATA/openpilot
 
-SEL=""; SEL_ARG=""; SEGS=""; TIME=""; CONTENT=""; MODE=menu; YES=0
+SEL=""; SEL_ARG=""; SEGS=""; TIME=""; CONTENT=""; MODE=menu; YES=0; PARAMS=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --latest) MODE=args; SEL=latest; shift ;;
@@ -40,6 +43,8 @@ while [ $# -gt 0 ]; do
     --report) echo "note: --report is gone; run tools/rav4/analyze_drives.sh on the computer"; shift ;;
     --yes|-y) YES=1; shift ;;
     --list) MODE=list; shift ;;
+    --params) MODE=params; shift ;;
+    --no-params) PARAMS=0; shift ;;
     --clean) MODE=clean; shift ;;
     *) echo "unknown option: $1"; exit 1 ;;
   esac
@@ -56,8 +61,41 @@ space() { df -h "$EXPORT" 2>/dev/null | tail -1; }
 human() { awk -v b="$1" 'BEGIN{ split("B KB MB GB TB",u," "); i=1; while (b>=1024 && i<5){b/=1024;i++} printf (i==1?"%d %s":"%.1f %s"), b, u[i] }'; }
 isnum() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
+# every param of the device as JSON {name: raw string (latin-1)}: the same format params_restore.py reads
+dump_params() {  # $1 = output file; prints the number of params, nothing on failure
+  local pyx=$PY; [ -x "$pyx" ] || pyx=python3
+  "$pyx" - "$DATA/params/d" "$1" <<'PYEND'
+import json, os, sys
+d, out = sys.argv[1], sys.argv[2]
+res = {}
+for k in sorted(os.listdir(d)):
+  p = os.path.join(d, k)
+  if k.startswith('.') or not os.path.isfile(p):
+    continue
+  try:
+    with open(p, 'rb') as f:
+      res[k] = f.read().decode('latin1')
+  except OSError:
+    pass
+tmp = out + '.part'
+with open(tmp, 'w') as f:
+  json.dump(res, f, sort_keys=True)
+os.replace(tmp, out)
+print(len(res))
+PYEND
+}
+
 if [ "$MODE" = clean ]; then
-  rm -f "$EXPORT"/*.tar; echo "removed packed files"; space; exit 0
+  rm -f "$EXPORT"/*.tar "$EXPORT"/params_backup-*.json; echo "removed packed files"; space; exit 0
+fi
+
+if [ "$MODE" = params ]; then
+  mkdir -p "$EXPORT"; out="$EXPORT/params_backup-$(date +%Y%m%d-%H%M%S).json"
+  n=$(dump_params "$out") || n=""
+  [ -n "$n" ] && [ -s "$out" ] || { echo "could not read $DATA/params/d"; rm -f "$out" "$out.part"; exit 1; }
+  echo "saved $n params: $out ($(human "$(fsize "$out")"))"
+  echo "download it in Termius SFTP from $EXPORT/, then run: bash $DATA/phone_pull.sh --clean"
+  exit 0
 fi
 
 cd "$ROOT" 2>/dev/null || { echo "no $ROOT"; exit 1; }
@@ -193,6 +231,11 @@ for i in "${PICK[@]}"; do
   { echo "route $R"; git -C "$OP" log --oneline -1 2>/dev/null | cat
     for k in AlphaLongitudinalEnabled ToyotaRadarMode DisableUpdates; do echo "$k=$(cat "$DATA/params/d/$k" 2>/dev/null)"; done
     echo "model preferences: $(cat "$DATA"/models/*/preferences.json 2>/dev/null | head -c 600)"; } > "$OUT/info.txt"
+  if [ "$PARAMS" = 1 ]; then
+    n=$(dump_params "$OUT/params_backup.json") || n=""
+    if [ -n "$n" ] && [ -s "$OUT/params_backup.json" ]; then echo "params saved in the tar: $n (params_backup.json)"
+    else echo "warning: could not save the params"; rm -f "$OUT/params_backup.json" "$OUT/params_backup.json.part"; fi
+  fi
   echo "packing #$((i+1)) -> $TAR ..."
   tar chf "$TAR" -C "$ROOT" "${PATHS[@]}" -C "$EXPORT" "$RD"; rc=$?
   rm -rf "${EXPORT:?}/$RD"
