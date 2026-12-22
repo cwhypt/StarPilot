@@ -85,10 +85,21 @@ def _fresh_submaster(sm, service: str, now_mono_ns: int, limit_ns: int) -> bool:
     return False
 
 
+def driver_locked_out(sm) -> bool:
+  """Driver monitoring locked the driver out for distraction. Always-on lateral keeps steering then, and
+  00000009--3e75cf79c8 rt5050.6 and rt5056.2 started automatic lane changes under "DISENGAGE IMMEDIATELY".
+  A nudge still starts one: that takes the driver's hand."""
+  try:
+    monitoring = sm["driverMonitoringState"]
+    return monitoring.lockout is True or monitoring.alwaysOnLockout is True
+  except (AttributeError, KeyError, TypeError):
+    return False
+
+
 def auto_trigger_engaged(sm, policy: LaneChangePolicy, *, openpilot_longitudinal: bool, now_mono_ns: int) -> bool:
   try:
     control = sm["carControl"]
-    if not control.latActive:
+    if not control.latActive or driver_locked_out(sm):
       return False
     if not policy.auto_requires_cruise:
       return True
