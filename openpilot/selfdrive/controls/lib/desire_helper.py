@@ -23,8 +23,8 @@ TURN_LANE_KEEP_MIN_M = 25.0  # closer than this to the turn, a matching signal i
 # Automatic lane change delay. Lane evidence flickers for single frames while a turn pocket opens
 # (00000022 rt371-373, 00000026 rt214.13); a bad frame takes time off the delay instead of restarting it.
 # A blind spot, a blocked signal or disengaging still restarts it. The delay itself is not shortened for
-# navigation-guided turns: in 00000022 rt370.6-370.95 the evidence read good for 0.4 s before the pocket opened
-# (it opened ~373), so a 0.2-0.35 s delay would have started the change toward the median nose.
+# navigation-guided turns: in 00000022 rt370.6-370.95 the evidence read good for 0.4 s while the driver had just
+# steered into the leftmost turn lane, so a 0.2-0.35 s delay would have started a change toward the median curb.
 
 class DesireHelper:
   def __init__(self, policy: LaneChangePolicy | None = None):

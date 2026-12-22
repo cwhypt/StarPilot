@@ -55,7 +55,7 @@ def test_blind_spot_still_restarts_the_delay():
   assert feed(helper(), '11111111' + 'b' + '1111') is None
 
 
-def test_recorded_00000022_pocket_does_not_start_before_it_opens():
-  # rt370.55: evidence 370.6-370.95 (0.4 s), then laneUnavailable/roadEdgeBlocked while the median nose is beside
-  # the lane, evidence again from 373.1; the change must not start in the first 0.4 s window
+def test_recorded_00000022_short_evidence_beside_the_median_does_not_start():
+  # rt370.55: evidence 370.6-370.95 (0.4 s) as the car enters the leftmost turn lane, then laneUnavailable/
+  # roadEdgeBlocked beside the median curb; the change must not start in the first 0.4 s window
   assert feed(helper(), '1' * 8 + '0' * 4 + 'e' * 6 + '0e0e0e' + '0' * 8 + '1' * 10) == 41
