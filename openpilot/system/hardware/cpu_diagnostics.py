@@ -6,6 +6,8 @@ device) could not be told from the logs. This reads sysfs only and never changes
 """
 import os
 
+from openpilot.system.hardware.clock_report import ONROAD_CAP
+
 CPU_ROOT = "/sys/devices/system/cpu"
 THERMAL_ROOT = "/sys/class/thermal"
 
@@ -44,7 +46,8 @@ def snapshot(cpu_root: str = CPU_ROOT, thermal_root: str = THERMAL_ROOT) -> dict
       state = _int(os.path.join(thermal_root, name, "cur_state"))
       if kind is not None and state:
         cooling[f"{name}:{kind}"] = state
-  capped = [core for core, c, h in zip(cores, cap, hw_max, strict=True) if c is not None and h is not None and c < h]
+  # AGNOS caps every core at ONROAD_CAP while onroad (hardware.py); only a lower cap is a fault.
+  capped = [core for core, c, h in zip(cores, cap, hw_max, strict=True) if c is not None and h is not None and c < min(h, ONROAD_CAP)]
   return {"cur_khz": cur, "max_khz": cap, "hw_max_khz": hw_max, "governor": governor, "online": online,
           "active_cooling": cooling, "capped_cores": capped}
 
