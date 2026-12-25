@@ -14,6 +14,12 @@ ROAD_EDGE_MIN_CLEARANCE_M = 2.5
 # reads only 1.3-2.6 m (0000001e rt951-955). Curbs/walls seen in the same guided situations read 0.2-1.4 m
 # (00000013 rt343-351, 00000014 rt970-977), so 1.8 m still refuses them.
 ROAD_EDGE_GUIDED_MIN_CLEARANCE_M = 1.8
+# The median over the whole horizon reads wide when an intersection opens ahead, even with a median or curb right beside
+# the car (00000022 rt373.6: 0.3 m beside the car, 4.3 m over the horizon). So the first 15 m must also leave some room.
+# Of the recorded starts the whole-horizon check let through, 7 were below 0.8 m and none had a lane there; real lanes read 1.5 m or more, except
+# that a right-turn lane across a bike lane dips to 1.0 m within 0.5 s of the start (00000022 rt572.3).
+ROAD_EDGE_NEAR_RANGE_M = 15.
+ROAD_EDGE_NEAR_MIN_CLEARANCE_M = 0.8
 
 
 def _points(line):
@@ -87,7 +93,8 @@ def road_edge_too_close(model, direction: int, minimum_clearance_m: float = ROAD
     distances = [abs(y - _at(edge_points, x)) for x, y in zip(xs, ys, strict=True)]
     if not all(math.isfinite(value) for value in distances):
       return False
-    return median(distances) < minimum_clearance_m
+    near = [distance for x, distance in zip(xs, distances, strict=True) if x <= ROAD_EDGE_NEAR_RANGE_M]
+    return median(distances) < minimum_clearance_m or median(near) < ROAD_EDGE_NEAR_MIN_CLEARANCE_M
   except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
     return False
 

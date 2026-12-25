@@ -1,11 +1,15 @@
 """Lane changes toward a road edge just past the lane line (drive 0000000b: median, curb strike)."""
+import json
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.lateral.adjacent_lane_evidence import (
-  ROAD_EDGE_MIN_CLEARANCE_M, adjacent_lane_available, road_edge_too_close,
+  ROAD_EDGE_GUIDED_MIN_CLEARANCE_M, ROAD_EDGE_MIN_CLEARANCE_M, adjacent_lane_available, road_edge_too_close,
 )
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
@@ -92,3 +96,15 @@ def test_guided_threshold_admits_new_turn_lane_but_not_recorded_curbs():
   # guided curbs/walls 00000013 rt343-351 and 00000014 rt970-977, and drive b medians, stay refused
   for clearance in (0.2, 0.4, 0.7, 1.0, 1.4, 1.72):
     assert road_edge_too_close(model(right_edge=1.8 + clearance), 1, GUIDED)
+
+
+RECORDED = json.loads((Path(__file__).parent / "data/recorded_change_starts.json").read_text())
+
+
+@pytest.mark.parametrize("start", RECORDED, ids=lambda s: f"{s['route'][:8]}-rt{s['rt']}")
+def test_recorded_starts_beside_a_curb_are_refused_and_real_lanes_are_not(start):
+  """Line and road edge of the signaled side at the frame each change started on the road."""
+  frame, side = model(), start["direction"]
+  frame.laneLines[1 if side == -1 else 2].y = start["line_y"]
+  frame.roadEdges[0 if side == -1 else 1].y = start["edge_y"]
+  assert road_edge_too_close(frame, side, ROAD_EDGE_GUIDED_MIN_CLEARANCE_M) == start["blocked"]

@@ -1,6 +1,6 @@
 # TODO（7.0 分支，rav4h-alpha-long-radar-on-7.0）
 
-更新：2026-12-22。行程分析笔记在 `D:\StarPilot\comma_routes\_notes\`（Windows）/ 用户 Mac 的 `~/Downloads/comma_routes/_notes/`（每趟一份，先读那里）。
+更新：2026-12-25。行程分析笔记在 `D:\StarPilot\comma_routes\_notes\`（Windows）/ 用户 Mac 的 `~/Downloads/comma_routes/_notes/`（每趟一份，先读那里）。
 
 | # | 任务 | 状态 | 依据 |
 |---|---|---|---|
@@ -16,9 +16,9 @@
 | P10 | **变道途中盲区亮起要中止**（现状：BSM 只挡 preLaneChange；进入 laneChangeStarting 后 BSM 再亮不检查，也不报警）。证据：0000001c rt538.2 开始左变道，**540.5 左侧 BSM 亮**（64 mph，本车距左线约 1.3 m，还没压线），白色 SUV 从左后方超到左前方，542.6 本车才过线——如果有中止，540.5 时完全来得及退回。方案：① DesireHelper 在 laneChangeStarting 中，若目标侧 `leftBlindspot/rightBlindspot` 连续亮 ≥0.2 s（去抖）**且本车还没过线**（目标侧车道线到车中心 > 0.3 m，用 modelV2 laneLines；或 lane_change_ll_prob 仍 > 0.5），则回到 preLaneChange（desire=none，模型自己回车道中央），发 `laneChangeBlocked`（"Car Detected in Blindspot"）+ 提示音；② 已过线则继续完成（中途甩回更危险），同样报警；③ 中止后不算 `lane_change_performed`，盲区清空后按正常自动延时（1 s）重新开始；④ 日志记一个 `bsmAbort` 事件方便回放统计。测试：用 1c rt538–543 的 carState+modelV2 回放应在 540.7 左右中止；各趟里 BSM 在变道中亮起的次数（目前只发现这一次）都过一遍 | 已做（DesireHelper + selfdrived，日志 `lane_change.bsm_abort`），待上车验证 | _notes 1c rt540.5 |
 | P11 | **路沿保护触发时提示不对**：`road_edge_blocked` 时 DesireHelper 连司机扭矩也不认，但 UI 用 LANE_UNAVAILABLE 显示 "Steer to confirm when safe"。要加一个 phase（`roadEdgeBlocked @4`，`cereal/custom.capnp` + 重新生成 `cereal/gen`）和文案（如 "Lane Not Clear" / "Road edge beside the lane"）。需要能跑 capnpc 的环境 | 待做 | _notes 1e rt951–955 |
 | P12 | **大角度转向时不把方向盘扭矩当成"确认变道"**：司机自己在弯里打方向（如下匝道 -62°～-80°）且开着灯，现在扭矩方向一致就直接开始变道（1c rt754.9/759.9/765.0 连续三次）。方案：abs(方向盘角) > 45° 时 torque_applied 不算确认（自动变道照常看车道证据）。013 rt157.7 正确的那次是 -34°，不受影响 | 已做 `4f745be`（45°），2026-11-27 用户确认保留 | _notes 1c rt752–770 |
-| P13 | **换设备时补全 DONT_LOG 设置**：`ConditionalModeConfig`、`LaneChangePreferences` 等带 DONT_LOG 的参数不进 rlog，模型偏好（randomizer / 收藏 / 选中模型）是文件不是参数，用 rlog 快照恢复时会漏。12/20 新设备因此 100% 时间是 Experimental（旧设备是 CEM 混合）、固定 `ch3`、自动变道延时先是默认 1.0 s 后来为 0。改用 `phone_pull.sh --params` 的完整备份，并把模型偏好文件一起备份 | 待用户在设备上重设；工具待做 | _notes 00000009--3e75cf79c8 |
+| P13 | **（12/25：`phone_pull.sh` 每个 tar 都带全部设置：`report-<route>/settings.txt`、`params_backup.json`、`settings_files/`，含 DONT_LOG 参数和模型偏好文件；换设备前先跑一次 `--params`）** **换设备时补全 DONT_LOG 设置**：`ConditionalModeConfig`、`LaneChangePreferences` 等带 DONT_LOG 的参数不进 rlog，模型偏好（randomizer / 收藏 / 选中模型）是文件不是参数，用 rlog 快照恢复时会漏。12/20 新设备因此 100% 时间是 Experimental（旧设备是 CEM 混合）、固定 `ch3`、自动变道延时先是默认 1.0 s 后来为 0。改用 `phone_pull.sh --params` 的完整备份，并把模型偏好文件一起备份 | 工具已做；待用户在设备上重设 | _notes 00000009--3e75cf79c8 |
 | P14 | 驾驶员分心锁定期间（tooDistracted lockout）不自动开始变道，推方向盘仍可以；`cpu_freq` 不再把 AGNOS 正常的 1.69 GHz 上限记成 error | 已做，待上车验证 | _notes 00000009--3e75cf79c8 rt5050 |
-| P15 | **路沿保护在路口前失效**：`road_edge_too_close` 取整段视野的中位数，前方路口开阔时会盖过车旁的路沿。00000022 rt373.6：近处 0.3 m、中位数 4.3 m，已在最左车道仍开始左变道。17 趟回放里近处（0–15 m）<1.2 m 却放行的有 8 次：22 rt373.6、1c rt749.8、1e rt148.7/1013.9、1f rt133.6、23 rt685.4、24 rt320.7/325.9；其余变道近处都 ≥1.5 m。方案：再加一条“0–15 m 中位数 ≥1.2 m” | 待用户确认（8 处要先看画面） | _notes 00000022 |
+| P15 | **路沿保护在路口前失效**：`road_edge_too_close` 取整段视野的中位数，前方路口开阔时会盖过车旁的路沿（00000022 rt373.6：近处 0.3 m、中位数 4.3 m，已在最左车道仍开始左变道） | **已做（12/25），待上车验证**：车旁 0–15 m 中位数 <0.8 m 也不开始变道。27 趟 189 次启动回放：多拦 7 次，画面上都没有车道（1e rt148.7/1013.9、1f rt133.6、22 rt373.6、23 rt685.4、24 rt325.9、0a--bbab rt1386.8）。不用 1.2 m：穿过自行车道去右转道（22 rt572.3）启动后 0.5 s 内会低到 1.0 m。左转道刚开口时（1e rt1008.3）启动后也会低到 0.5 m，晚启动可能短暂被拦，留意 | _notes 00000022 |
 | P4 | T4 B 刹车上限：等出现 `vision_missed=true` 的片段再评估接入 | 只记录 | 32 §3 |
 | P5 | 装雷达 CAN 过滤器时：`radar_accel`（update-8）改为也在 `RADAR_CAN_FILTER` + Alpha Long 下启用；确认 T2/健康提示的门控 | 待硬件 | 对话 2026-11-24 |
 | P6 | 跟踪上游 stable：每次发布后重打本分支提交 | 持续 | T7 |
