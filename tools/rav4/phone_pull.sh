@@ -12,13 +12,14 @@
 #   bash /data/phone_pull.sh --last 3                          # the newest 3 drives
 #   bash /data/phone_pull.sh --all
 #   bash /data/phone_pull.sh --list | --clean
-#   bash /data/phone_pull.sh --params                          # only save all params (no drives needed)
+#   bash /data/phone_pull.sh --params                          # only save all settings (no drives needed)
 #   DATA=~/fakecomma/data bash phone_pull.sh ...              # rehearse on a Mac (bash 3.2 / BSD tools are fine)
 #
 # --content: video (rlog+qlog+qcamera, default) | logs (rlog+qlog) | qlog | all (+ full-res cameras)
 # Every tar carries report-<route>/info.txt (code commit, a few params, model preferences); cheap, no analysis.
-# Every tar also carries report-<route>/params_backup.json: ALL params of the device (every file in params/d, also the
-# ones the settings snapshot leaves out), as {name: raw string}; params_restore.py reads this format. --no-params skips it.
+# Every tar also carries ALL settings of the device in report-<route>/ (see dump_settings below): settings.txt to read,
+# params_backup.json for params_restore.py, settings_files/ for the ones that are files. They are the settings at the time of
+# the pull, not of the drive. --no-params skips them; --with-secrets also saves access tokens and saved places.
 # The radar/longitudinal analysis runs on the computer instead: tools/rav4/analyze_drives.sh <tar or folder>.
 # --yes:     do not ask before packing (implied by the non-menu options)
 # --time / --segs only apply when exactly one drive is picked.
@@ -29,7 +30,7 @@ EXPORT=${EXPORT:-$DATA/export}
 PY=/usr/local/venv/bin/python
 OP=$DATA/openpilot
 
-SEL=""; SEL_ARG=""; SEGS=""; TIME=""; CONTENT=""; MODE=menu; YES=0; PARAMS=1
+SEL=""; SEL_ARG=""; SEGS=""; TIME=""; CONTENT=""; MODE=menu; YES=0; PARAMS=1; SECRETS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --latest) MODE=args; SEL=latest; shift ;;
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
     --list) MODE=list; shift ;;
     --params) MODE=params; shift ;;
     --no-params) PARAMS=0; shift ;;
+    --with-secrets) SECRETS=1; shift ;;
     --clean) MODE=clean; shift ;;
     *) echo "unknown option: $1"; exit 1 ;;
   esac
@@ -61,27 +63,130 @@ space() { df -h "$EXPORT" 2>/dev/null | tail -1; }
 human() { awk -v b="$1" 'BEGIN{ split("B KB MB GB TB",u," "); i=1; while (b>=1024 && i<5){b/=1024;i++} printf (i==1?"%d %s":"%.1f %s"), b, u[i] }'; }
 isnum() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
-# every param of the device as JSON {name: raw string (latin-1)}: the same format params_restore.py reads
-dump_params() {  # $1 = output file; prints the number of params, nothing on failure
+# Everything that is a setting, into the folder $1; prints a one-line summary, fails if params/d cannot be read:
+#   params_backup.json  every param, {name: raw string (latin-1)}: the format params_restore.py reads
+#   settings.txt        the same for people: every param of this branch, its value, * = differs from the default
+#   settings_files/     settings that are files, not params (model picks/randomizer, hotspots, turn speeds, navigation, ...)
+# Access tokens and saved places are left out unless --with-secrets; settings.txt lists what was left out.
+dump_settings() {
   local pyx=$PY; [ -x "$pyx" ] || pyx=python3
-  "$pyx" - "$DATA/params/d" "$1" <<'PYEND'
-import json, os, sys
-d, out = sys.argv[1], sys.argv[2]
-res = {}
+  "$pyx" - "$DATA" "$OP" "$1" "$SECRETS" <<'PYEND'
+import glob, json, os, re, sys
+data, op, out, secrets = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == '1'
+SECRET = re.compile(r'(Token|Secret|Password|SecOCKeys?|ApiKey)$|^(PairingEmail|NavDestination)$')
+FILES = ['models/*/preferences.json', 'rav4_hotspots.json', 'rav4_turn_speeds.json', 'starpilot/navigation/settings.json',
+         'starpilot/software/auto-install/settings.json', 'starpilot/galaxy/network.json']
+FILE_SECRET = re.compile(r'token|secret|password|key$', re.I)
+PLACES = {'destination', 'favorites', 'recents'}
+
+def write(name, text):
+  path = os.path.join(out, name)
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  with open(path + '.part', 'w', encoding='utf-8') as f:
+    f.write(text)
+  os.replace(path + '.part', path)
+
+left_out, raw = [], {}
+d = os.path.join(data, 'params/d')
 for k in sorted(os.listdir(d)):
   p = os.path.join(d, k)
   if k.startswith('.') or not os.path.isfile(p):
     continue
   try:
     with open(p, 'rb') as f:
-      res[k] = f.read().decode('latin1')
-  except OSError:
+      v = f.read()
+  except OSError as e:
+    left_out.append(f'param {k}: unreadable ({e.strerror})'); continue
+  if SECRET.search(k) and v and not secrets:
+    left_out.append(f'param {k}: set, private'); continue
+  raw[k] = v
+write('params_backup.json', json.dumps({k: v.decode('latin1') for k, v in raw.items()}, sort_keys=True))
+
+def mask(name, value):
+  if isinstance(value, dict):
+    res = {}
+    for k, v in value.items():
+      if v and (FILE_SECRET.search(k) or k in PLACES):
+        left_out.append(f'file {name}: {k} set, private'); res[k] = '<left out>'
+      else:
+        res[k] = mask(name, v)
+    return res
+  return [mask(name, v) for v in value] if isinstance(value, list) else value
+
+files = {}
+for pattern in FILES:
+  found = sorted(glob.glob(os.path.join(data, pattern)))
+  if not found:
+    left_out.append(f'file {pattern}: not on this device')
+  for path in found:
+    name = os.path.relpath(path, data)
+    try:
+      with open(path, encoding='utf-8') as f:
+        text = f.read()
+      if not secrets:
+        text = json.dumps(mask(name, json.loads(text)), ensure_ascii=False, indent=1)
+    except (OSError, ValueError) as e:
+      left_out.append(f'file {name}: unreadable ({type(e).__name__})'); continue
+    files[name] = text
+    write('settings_files/' + name, text)
+
+# name -> (flags, type, default) from the branch itself, so this needs no running openpilot
+keys = {}
+try:
+  with open(os.path.join(op, 'openpilot/common/params_keys.h'), encoding='utf-8') as f:
+    src = f.read()
+  for m in re.finditer(r'^\s*\{"(\w+)", \{([A-Z_ |]+), (\w+)(?:, (?:R"\((.*?)\)"|"((?:[^"\\]|\\.)*)"))?\}\},', src, re.M | re.S):
+    keys[m[1]] = (m[2], m[3], m[4] if m[4] is not None else m[5] and m[5].replace('\\"', '"'))
+  for m in re.finditer(r'^\s*\{"(\w+)", \{([A-Z_ |]+), (\w+)', src, re.M):
+    keys.setdefault(m[1], (m[2], m[3], None))  # the default is an expression, not a literal
+except OSError:
+  left_out.append('defaults: params_keys.h not found, so nothing is marked as changed')
+
+def show(v):
+  try:
+    text = v.decode('utf-8')
+  except UnicodeDecodeError:
+    return None
+  return text if len(text) <= 4000 and all(c.isprintable() or c in '\n\t' for c in text) else None
+
+def same(value, default, kind):
+  try:
+    if kind == 'JSON':
+      return json.loads(value) == json.loads(default)
+    if kind in ('INT', 'FLOAT'):
+      return float(value) == float(default)
+  except ValueError:
     pass
-tmp = out + '.part'
-with open(tmp, 'w') as f:
-  json.dump(res, f, sort_keys=True)
-os.replace(tmp, out)
-print(len(res))
+  return value == default
+
+settings, state, blobs, changed = [], [], [], 0
+for k in sorted(set(raw) | set(keys)):
+  flags, kind, default = keys.get(k, ('', '?', None))
+  if SECRET.search(k) and not secrets:
+    continue
+  # device state is cleared on its own; settings persist
+  target = settings if 'PERSISTENT' in flags or k not in keys else state
+  if k not in raw:
+    if target is settings:
+      settings.append(f'  {k} = (not set)' + (f', default {default}' if default is not None else ''))
+    continue
+  text = show(raw[k])
+  if text is None:
+    blobs.append(f'  {k}: {len(raw[k])} bytes'); continue
+  text = text.strip().replace('\n', ' ')
+  diff = target is settings and bool(keys) and not (default is not None and same(text, default, kind))
+  changed += diff
+  note = '' if not diff else ('   (unknown to this branch)' if k not in keys else f'   (default {default if default is not None else "none"})')
+  target.append(f'{"*" if diff else " "} {k} = {text}{note}')
+settings.sort(key=lambda line: not line.startswith('*'))  # changed ones first
+lines = ['# * = differs from the default of the installed code', '', f'## Settings ({len(settings)}, {changed} marked *)', *settings, '',
+         f'## Settings kept in files ({len(files)})']
+for name, text in files.items():
+  lines += [f'### {name}', text.strip(), '']
+lines += ['', f'## Device state ({len(state)})', *state, '', f'## Binary values, only in params_backup.json ({len(blobs)})', *blobs, '',
+          f'## Left out ({len(left_out)})', *('  ' + x for x in left_out)]
+write('settings.txt', '\n'.join(lines) + '\n')
+print(f'{len(raw)} params, {len(files)} settings files' + (f', {len(left_out)} left out (listed in settings.txt)' if left_out else ''))
 PYEND
 }
 
@@ -90,11 +195,12 @@ if [ "$MODE" = clean ]; then
 fi
 
 if [ "$MODE" = params ]; then
-  mkdir -p "$EXPORT"; out="$EXPORT/params_backup-$(date +%Y%m%d-%H%M%S).json"
-  n=$(dump_params "$out") || n=""
-  [ -n "$n" ] && [ -s "$out" ] || { echo "could not read $DATA/params/d"; rm -f "$out" "$out.part"; exit 1; }
-  echo "saved $n params: $out ($(human "$(fsize "$out")"))"
-  echo "download it in Termius SFTP from $EXPORT/, then run: bash $DATA/phone_pull.sh --clean"
+  name="settings-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$EXPORT/$name"
+  msg=$(dump_settings "$EXPORT/$name") && [ -s "$EXPORT/$name/params_backup.json" ] && tar cf "$EXPORT/$name.tar" -C "$EXPORT" "$name"; rc=$?
+  rm -rf "${EXPORT:?}/$name"
+  [ $rc -eq 0 ] || { echo "could not save the settings from $DATA/params/d"; rm -f "$EXPORT/$name.tar"; exit 1; }
+  echo "saved $msg: $EXPORT/$name.tar ($(human "$(fsize "$EXPORT/$name.tar")"))"
+  echo "download it in Termius SFTP from $EXPORT/, then run: bash $0 --clean"
   exit 0
 fi
 
@@ -230,11 +336,10 @@ for i in "${PICK[@]}"; do
   RD="report-$R"; OUT=$EXPORT/$RD; mkdir -p "$OUT"
   { echo "route $R"; git -C "$OP" log --oneline -1 2>/dev/null | cat
     for k in AlphaLongitudinalEnabled ToyotaRadarMode DisableUpdates; do echo "$k=$(cat "$DATA/params/d/$k" 2>/dev/null)"; done
-    echo "model preferences: $(cat "$DATA"/models/*/preferences.json 2>/dev/null | head -c 600)"; } > "$OUT/info.txt"
+    echo "model preferences: $(cat "$DATA"/models/*/preferences.json 2>/dev/null)"; } > "$OUT/info.txt"
   if [ "$PARAMS" = 1 ]; then
-    n=$(dump_params "$OUT/params_backup.json") || n=""
-    if [ -n "$n" ] && [ -s "$OUT/params_backup.json" ]; then echo "params saved in the tar: $n (params_backup.json)"
-    else echo "warning: could not save the params"; rm -f "$OUT/params_backup.json" "$OUT/params_backup.json.part"; fi
+    if msg=$(dump_settings "$OUT") && [ -s "$OUT/params_backup.json" ]; then echo "settings saved in the tar: $msg"
+    else echo "WARNING: the settings were NOT saved in this tar"; fi
   fi
   echo "packing #$((i+1)) -> $TAR ..."
   tar chf "$TAR" -C "$ROOT" "${PATHS[@]}" -C "$EXPORT" "$RD"; rc=$?
@@ -245,5 +350,5 @@ done
 [ ${#MADE[@]} -eq 0 ] && { echo "nothing packed"; exit 1; }
 echo
 for t in "${MADE[@]}"; do echo "packed: $t ($(human "$(fsize "$t")"))"; done
-echo "download them in Termius SFTP from $EXPORT/, then run: bash $DATA/phone_pull.sh --clean"
+echo "download them in Termius SFTP from $EXPORT/, then run: bash $0 --clean"
 space
