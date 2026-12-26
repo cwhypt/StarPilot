@@ -11,6 +11,8 @@ LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 # Blind spot during a lane change (0000001c rt538.2 left change, rt540.5 left BSM on while still 1.3 m from the
 # line): abort back to the own lane until the car's center reaches the target line; past that, finishing is safer.
+# The signal is often off before the change is done (25 of 46 changes on 12/24-25), so the abort must not need it:
+# 0000001d--ccd2016557 rt262.8 kept changing for 2.7 s beside a car, 0.8-1.1 m from the line.
 BSM_ABORT_DEBOUNCE_S = 0.2
 BSM_ABORT_MIN_LINE_M = 0.3
 # Once crossed, the model re-indexes its lines and the target line jumps to the far side of the new lane
@@ -48,6 +50,13 @@ class DesireHelper:
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
+
+  def target_side(self, signal_side: int) -> int:
+    """Side whose lane line a change is heading for (-1 left, 1 right, 0 none): the running change's own side, which
+    outlives the signal; otherwise the signaled side."""
+    if self.lane_change_state == LaneChangeState.laneChangeStarting:
+      return -1 if self.lane_change_direction == LaneChangeDirection.left else 1
+    return signal_side
 
   def lane_change_speed(self, navigation_guiding=False):
     return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
@@ -163,11 +172,16 @@ class DesireHelper:
         self.bsm_during_change = target_blindspot
 
         if (self.blindspot_timer >= BSM_ABORT_DEBOUNCE_S - 1e-6 and not self.line_crossed and
-            target_line_m is not None and one_blinker):
-          # Back to preLaneChange: desire none returns the car to its lane; the blind spot then holds the
-          # restart, and a clear blind spot restarts after the normal automatic delay or a nudge.
-          self.lane_change_state = LaneChangeState.preLaneChange
-          self.lane_change_direction = self.get_lane_change_direction(carstate)
+            target_line_m is not None):
+          # Desire none returns the car to its lane. With the signal still on that way it waits in preLaneChange: the
+          # blind spot holds the restart, and a clear one restarts after the normal automatic delay or a nudge.
+          # Without the signal the change is over.
+          if one_blinker:
+            self.lane_change_state = LaneChangeState.preLaneChange
+            self.lane_change_direction = self.get_lane_change_direction(carstate)
+          else:
+            self.lane_change_state = LaneChangeState.off
+            self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
           self.pre_lane_change_timer = 0.0
           self.blindspot_timer = 0.0

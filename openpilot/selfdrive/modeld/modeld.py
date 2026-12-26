@@ -785,6 +785,8 @@ def main(demo=False):
                                                   navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
+      target_side = DH.target_side(direction)
+      target_line_m = target_line_distance(modelv2_send.modelV2, target_side)
       guided_side = guided_toward(sm, mono_now_ns, direction, supported=navigation_turn.automatic_turn_enabled)
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
@@ -794,10 +796,10 @@ def main(demo=False):
                   ROAD_EDGE_GUIDED_MIN_CLEARANCE_M if guided_side else ROAD_EDGE_MIN_CLEARANCE_M),
                 navigation_guiding=navigation_guiding(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
                 turn_distance_m=matching_turn_distance(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
-                target_line_m=target_line_distance(modelv2_send.modelV2, direction))
+                target_line_m=target_line_m)
       if DH.bsm_aborted:
-        cloudlog.event("lane_change.bsm_abort", direction=int(direction), v_ego=float(car_state.vEgo),
-                       target_line_m=target_line_distance(modelv2_send.modelV2, direction))
+        cloudlog.event("lane_change.bsm_abort", direction=int(target_side), v_ego=float(car_state.vEgo),
+                       target_line_m=target_line_m)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 

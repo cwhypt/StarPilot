@@ -180,3 +180,33 @@ def test_no_automatic_start_while_turning(angle, starts):
   for _ in range(20):
     dh.update(carstate(left=False, right=True, angle=angle), True, 0.5, auto_evidence=True, engaged=True)
   assert (dh.lane_change_state == LCS.laneChangeStarting) == starts
+
+
+def test_blindspot_aborts_after_the_signal_is_off():
+  # 0000001d--ccd2016557: right change from rt259.9, signal off at 260.06, right BSM on 262.8-266.2 with the line
+  # 0.8-1.1 m away; it used to keep steering right until 265.6
+  dh, _ = started('right')
+  step(dh, 3, 2.1, left=False, right=True)
+  step(dh, 55, 1.0, left=False, right=False)
+  assert dh.lane_change_state == LCS.laneChangeStarting
+  step(dh, 3, 0.9, left=False, right=False, rbsm=True)
+  assert dh.lane_change_state == LCS.laneChangeStarting
+  step(dh, 1, 0.9, left=False, right=False, rbsm=True)
+  assert dh.lane_change_state == LCS.off and dh.bsm_aborted and dh.desire == log.Desire.none
+  step(dh, 40, 0.9, left=False, right=False)
+  assert dh.lane_change_state == LCS.off  # nothing restarts without a new signal
+
+
+def test_blindspot_after_crossing_with_the_signal_off_finishes():
+  dh, _ = started('right')
+  step(dh, 5, 0.6, left=False, right=False)
+  step(dh, 1, 0.25, left=False, right=False)
+  step(dh, 10, 2.8, left=False, right=False, rbsm=True)
+  assert dh.lane_change_state == LCS.laneChangeStarting and not dh.bsm_aborted
+
+
+@pytest.mark.parametrize("direction, side", [('left', -1), ('right', 1)])
+def test_target_side_outlives_the_signal(direction, side):
+  assert DesireHelper(LaneChangePolicy()).target_side(side) == side
+  dh, _ = started(direction)
+  assert dh.target_side(0) == side  # modeld needs it to keep measuring the target line
